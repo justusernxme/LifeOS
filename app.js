@@ -470,6 +470,27 @@
     if (pill) setTab(pill.dataset.tab);
   });
 
+  function applySidebarState() {
+    document.body.classList.toggle("sidebar-collapsed", !!state.sidebarCollapsed);
+  }
+
+  function toggleSidebar(force) {
+    state.sidebarCollapsed = typeof force === "boolean" ? force : !state.sidebarCollapsed;
+    saveState();
+    applySidebarState();
+    if (state.activeTab === "calendar") render();
+  }
+
+  document.getElementById("btnCollapseSidebar")?.addEventListener("click", () => toggleSidebar(true));
+  document.getElementById("btnExpandSidebar")?.addEventListener("click", () => toggleSidebar(false));
+  document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+    if (e.key === "[" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      toggleSidebar();
+    }
+  });
+
   document.getElementById("mobileMenuBtn").addEventListener("click", () => {
     document.getElementById("sidebar").classList.toggle("open");
     document.getElementById("sidebarBackdrop").classList.toggle("open");
@@ -1178,6 +1199,7 @@
     "const DAYS_BACK = 30;",
     "const DAYS_AHEAD = 180;",
     "",
+    'const GOOGLE_EVENT_COLORS = {"1":"#7986cb","2":"#33b679","3":"#8e24aa","4":"#e67c73","5":"#f6bf26","6":"#f4511e","7":"#039be5","8":"#616161","9":"#3f51b5","10":"#0b8043","11":"#d50000"};',
     "function doGet(e) {",
     "  const params = (e && e.parameter) ? e.parameter : {};",
     '  if (SECRET_TOKEN && params.token !== SECRET_TOKEN) return jsonResponse({ ok: false, error: "Invalid token." });',
@@ -1200,7 +1222,9 @@
     "        const isAllDay = ev.isAllDayEvent();",
     '        const isoDate = Utilities.formatDate(s, tz, "yyyy-MM-dd");',
     '        const timeLabel = isAllDay ? "All day" : Utilities.formatDate(s, tz, "h:mm a");',
-    '        events.push({ uid: ev.getId() + "_" + isoDate, title: ev.getTitle() || "(No title)", date: isoDate, timeLabel, allDay: isAllDay, location: ev.getLocation() || "", description: ev.getDescription() || "", calendarName: calName, calendarColor: calColor });',
+    '        const rc = String(ev.getColor() || "");',
+    '        const ec = GOOGLE_EVENT_COLORS[rc] || (rc.startsWith("#") ? rc : "");',
+    '        events.push({ uid: ev.getId() + "_" + isoDate, title: ev.getTitle() || "(No title)", date: isoDate, timeLabel, allDay: isAllDay, location: ev.getLocation() || "", description: ev.getDescription() || "", calendarName: calName, calendarColor: calColor, eventColor: ec });',
     "      });",
     "    });",
     "    events.sort((a, b) => a.date.localeCompare(b.date));",
@@ -1213,6 +1237,35 @@
     "  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);",
     "}"
   ].join("\n");
+
+  function getEventSubCalendar(ev, feed) {
+    if (ev.subCalendar) return ev.subCalendar;
+    if (ev.calendarName) return ev.calendarName;
+    if (ev.feedName && feed && ev.feedName.startsWith(feed.name + " · ")) {
+      return ev.feedName.slice((feed.name + " · ").length);
+    }
+    return feed ? feed.name : "Imported";
+  }
+
+  function getEventOverrideKey(ev) {
+    return ev.uid ? `${ev.feedId || "ext"}::${ev.uid}` : `${ev.feedId || "ext"}::${ev.date}::${ev.title}`;
+  }
+
+  function getSubCalendarSummary(feed) {
+    const map = {};
+    (feed.events || []).forEach((ev) => {
+      const name = getEventSubCalendar(ev, feed);
+      if (!map[name]) {
+        map[name] = {
+          name,
+          count: 0,
+          originalColor: ev.originalColor || ev.calendarColor || feed.color || CATEGORY_COLORS[feed.category] || "#2f5170"
+        };
+      }
+      map[name].count += 1;
+    });
+    return Object.values(map).sort((a, b) => a.name.localeCompare(b.name));
+  }
 
   async function fetchGoogleScriptFeed(feed) {
     const base = String(feed.url || "").trim();
@@ -1237,21 +1290,28 @@
     if (!data.ok) {
       throw new Error(data.error || "Script returned an error.");
     }
-    return (data.events || []).map((ev, idx) => ({
-      id: `${feed.id}_${idx}_${ev.date}`,
-      uid: ev.uid || "",
-      title: ev.title || "(No title)",
-      date: ev.date,
-      timeLabel: ev.timeLabel || (ev.allDay ? "All day" : ""),
-      allDay: !!ev.allDay,
-      location: ev.location || "",
-      description: ev.description || "",
-      category: feed.category || "Work/Life",
-      color: feed.color || ev.calendarColor || CATEGORY_COLORS[feed.category] || "#2f5170",
-      feedId: feed.id,
-      feedName: ev.calendarName && !feed.calendarFilter ? `${feed.name} · ${ev.calendarName}` : feed.name,
-      external: true
-    }));
+    return (data.events || []).map((ev, idx) => {
+      const subCalendar = ev.calendarName || feed.name;
+      const origColor = ev.calendarColor || feed.color || CATEGORY_COLORS[feed.category] || "#2f5170";
+      return {
+        id: `${feed.id}_${idx}_${ev.date}`,
+        uid: ev.uid || "",
+        title: ev.title || "(No title)",
+        date: ev.date,
+        timeLabel: ev.timeLabel || (ev.allDay ? "All day" : ""),
+        allDay: !!ev.allDay,
+        location: ev.location || "",
+        description: ev.description || "",
+        subCalendar,
+        calendarName: subCalendar,
+        originalColor: ev.eventColor || origColor,
+        category: feed.category || "Work/Life",
+        color: origColor,
+        feedId: feed.id,
+        feedName: subCalendar,
+        external: true
+      };
+    });
   }
 
   async function syncCalendarFeed(feedId) {
@@ -1300,6 +1360,7 @@
   }
 
   function getAllCalendarEvents() {
+    const overrides = state.eventOverrides || {};
     const local = (state.events || []).map((ev) => ({
       ...ev,
       external: false,
@@ -1308,17 +1369,125 @@
     const ext = [];
     (state.externalCalendars || []).forEach((feed) => {
       if (feed.enabled === false) return;
+      const subMaps = feed.subMappings || {};
+      const subs = getSubCalendarSummary(feed);
+      const isMulti = subs.length > 1;
       (feed.events || []).forEach((ev) => {
+        const subName = getEventSubCalendar(ev, feed);
+        const sm = subMaps[subName] || {};
+        if (sm.enabled === false) return;
+
+        const baseCategory = sm.category || feed.category || ev.category || "Work/Life";
+        const baseColor = sm.color || ev.originalColor || ev.calendarColor || (isMulti ? ev.color : feed.color) || CATEGORY_COLORS[baseCategory] || "#2f5170";
+        const ovKey = getEventOverrideKey({ ...ev, feedId: feed.id });
+        const ov = overrides[ovKey] || {};
+
         ext.push({
           ...ev,
-          category: feed.category || ev.category,
-          color: feed.color || ev.color,
-          feedName: feed.name,
+          subCalendar: subName,
+          feedId: feed.id,
+          category: ov.category || baseCategory,
+          color: ov.color || baseColor,
+          hasOverride: !!(ov.category || ov.color),
+          overrideKey: ovKey,
+          feedName: isMulti ? subName : (subName && subName !== feed.name ? `${feed.name} · ${subName}` : feed.name),
           external: true
         });
       });
     });
     return local.concat(ext);
+  }
+
+  function openMapLabelsModal(feedId) {
+    const feed = (state.externalCalendars || []).find((f) => f.id === feedId);
+    if (!feed) return;
+    if (!feed.subMappings) feed.subMappings = {};
+    const subs = getSubCalendarSummary(feed);
+    const cats = ["Uni HQ", "Gympulse", "Fitness", "Work/Life"];
+
+    const rowsHtml = subs.length
+      ? subs.map((s) => {
+          const sm = feed.subMappings[s.name] || {};
+          const enabled = sm.enabled !== false;
+          const cat = sm.category || feed.category || "Work/Life";
+          const col = sm.color || s.originalColor || feed.color || CATEGORY_COLORS[cat] || "#2f5170";
+          return `
+            <div class="submap-row" data-sub-row="${esc(s.name)}">
+              <input type="checkbox" class="check-box" ${enabled ? "checked" : ""} data-sub-toggle="${esc(s.name)}" title="Show/hide label" />
+              <div style="min-width:0;">
+                <div class="submap-name">${esc(s.name)}</div>
+                <div class="submap-count">${s.count} event${s.count === 1 ? "" : "s"}</div>
+              </div>
+              <select class="select" data-sub-cat="${esc(s.name)}" aria-label="Category for ${esc(s.name)}">
+                ${cats.map((c) => `<option value="${esc(c)}" ${c === cat ? "selected" : ""}>${esc(c)}</option>`).join("")}
+              </select>
+              <input type="color" class="color-input" value="${esc(col)}" data-sub-color="${esc(s.name)}" title="Color for ${esc(s.name)}" />
+            </div>
+          `;
+        }).join("")
+      : `<p style="font-size:13px;color:var(--ink-muted);margin:0;">Sync this feed first to detect its Google Calendar labels.</p>`;
+
+    openModal(
+      `Labels · ${feed.name}`,
+      `<div>
+        <div class="cal-guide">
+          Map each Google Calendar label to a <strong>Life OS category</strong> (for top filter pills), customize its color, or hide labels you don't want on this dashboard. Changes save automatically and survive future syncs.
+        </div>
+        <div class="submap-list">${rowsHtml}</div>
+        <div class="modal-actions" style="justify-content:space-between;">
+          <button type="button" class="btn btn-sm" data-sub-action="reset-colors">Reset to Google Colors</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-sm" data-sub-action="back">← Back</button>
+            <button type="button" class="btn btn-sm btn-primary" data-sub-action="done">Done</button>
+          </div>
+        </div>
+      </div>`,
+      null,
+      { wide: true, autoFocus: false }
+    );
+
+    const ensure = (name) => {
+      if (!feed.subMappings[name]) feed.subMappings[name] = {};
+      return feed.subMappings[name];
+    };
+
+    modalBody.querySelectorAll("[data-sub-toggle]").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        ensure(chk.dataset.subToggle).enabled = chk.checked;
+        saveState();
+        render();
+      });
+    });
+    modalBody.querySelectorAll("[data-sub-cat]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        ensure(sel.dataset.subCat).category = sel.value;
+        saveState();
+        render();
+      });
+    });
+    modalBody.querySelectorAll("[data-sub-color]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        ensure(inp.dataset.subColor).color = inp.value;
+        saveState();
+        render();
+      });
+    });
+    modalBody.querySelectorAll("[data-sub-action]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const act = btn.dataset.subAction;
+        if (act === "reset-colors") {
+          Object.keys(feed.subMappings).forEach((k) => { delete feed.subMappings[k].color; });
+          saveState();
+          render();
+          openMapLabelsModal(feedId);
+          showToast("Restored Google colors");
+        } else if (act === "back") {
+          openManageCalendarsModal();
+        } else {
+          closeModal();
+        }
+      });
+    });
   }
 
   function buildGoogleCalUrl(ev) {
@@ -1338,12 +1507,22 @@
   function openEventDetailModal(ev) {
     if (!ev) return;
     const isExt = !!ev.external;
+    const cats = ["Uni HQ", "Gympulse", "Fitness", "Work/Life"];
     openModal(
       ev.title,
       `<div>
         <div class="event-detail-row"><span class="event-detail-key">Date</span><span>${formatShortDate(ev.date)} (${ev.date})${ev.timeLabel ? ` · ${esc(ev.timeLabel)}` : ""}</span></div>
         <div class="event-detail-row"><span class="event-detail-key">Calendar</span><span><span class="feed-chip-dot" style="display:inline-block;margin-right:6px;background:${esc(ev.color || "#2f5170")};"></span>${esc(isExt ? ev.feedName : "My Life OS")}</span></div>
-        <div class="event-detail-row"><span class="event-detail-key">Tag</span><span><span class="pill ${tagClass(ev.category)}" style="font-size:10.5px;">${esc(ev.category)}</span></span></div>
+        <div class="event-detail-row" style="align-items:center;">
+          <span class="event-detail-key">Category</span>
+          <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;">
+            <select class="select" id="evDetailCategory" style="width:auto;padding:5px 10px;font-size:12.5px;">
+              ${cats.map((c) => `<option value="${esc(c)}" ${c === ev.category ? "selected" : ""}>${esc(c)}</option>`).join("")}
+            </select>
+            ${isExt ? `<input type="color" class="color-input" id="evDetailColor" value="${esc(ev.color || "#2f5170")}" title="Override event color" />` : ""}
+            ${isExt && ev.hasOverride ? `<button type="button" class="btn btn-sm" data-ev-action="reset-override">Reset</button>` : ""}
+          </span>
+        </div>
         ${ev.location ? `<div class="event-detail-row"><span class="event-detail-key">Location</span><span>${esc(ev.location)}</span></div>` : ""}
         ${ev.description ? `<div class="event-detail-row"><span class="event-detail-key">Details</span><span style="white-space:pre-wrap;color:var(--ink-muted);max-height:160px;overflow:auto;">${esc(ev.description)}</span></div>` : ""}
         <div class="modal-actions" style="justify-content:space-between;flex-wrap:wrap;">
@@ -1361,6 +1540,34 @@
       { autoFocus: false }
     );
 
+    const catSel = document.getElementById("evDetailCategory");
+    if (catSel) {
+      catSel.addEventListener("change", () => {
+        if (isExt) {
+          if (!state.eventOverrides) state.eventOverrides = {};
+          const key = ev.overrideKey || getEventOverrideKey(ev);
+          state.eventOverrides[key] = Object.assign({}, state.eventOverrides[key], { category: catSel.value });
+        } else {
+          const targetEv = state.events.find((x) => x.id === ev.id);
+          if (targetEv) targetEv.category = catSel.value;
+        }
+        saveState();
+        render();
+        showToast(`Categorized as ${catSel.value}`);
+      });
+    }
+
+    const colInp = document.getElementById("evDetailColor");
+    if (colInp && isExt) {
+      colInp.addEventListener("input", () => {
+        if (!state.eventOverrides) state.eventOverrides = {};
+        const key = ev.overrideKey || getEventOverrideKey(ev);
+        state.eventOverrides[key] = Object.assign({}, state.eventOverrides[key], { color: colInp.value });
+        saveState();
+        render();
+      });
+    }
+
     modalBody.querySelectorAll("[data-ev-action]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const act = btn.dataset.evAction;
@@ -1370,10 +1577,18 @@
           render();
           showToast("Event deleted");
         } else if (act === "copy-local") {
-          state.events.push({ id: uid("ev"), title: ev.title, date: ev.date, category: ev.category });
+          const chosenCat = catSel ? catSel.value : ev.category;
+          state.events.push({ id: uid("ev"), title: ev.title, date: ev.date, category: chosenCat });
           saveState();
           render();
           showToast("Copied to My Events");
+        } else if (act === "reset-override") {
+          if (state.eventOverrides && ev.overrideKey) {
+            delete state.eventOverrides[ev.overrideKey];
+            saveState();
+            render();
+            showToast("Reset to calendar label default");
+          }
         }
         closeModal();
       });
@@ -1396,7 +1611,8 @@
                   <div class="cal-source-name">${esc(f.name)}</div>
                   <div class="cal-source-meta">${esc(f.category)} · ${f.sourceType === "gas" ? "Google Script (Live)" : f.url ? (f.useProxy ? "URL (Proxy)" : "URL (Direct)") : "Imported .ics"} · ${syncText}</div>
                 </div>
-                <div style="display:flex;align-items:center;gap:6px;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  ${(f.events || []).length ? `<button type="button" class="btn btn-sm" data-feed-labels="${esc(f.id)}">Labels (${getSubCalendarSummary(f).length})</button>` : ""}
                   ${f.url && f.sourceType !== "gas" && !f.useProxy && f.lastError ? `<button type="button" class="btn btn-sm btn-primary" data-feed-proxy-sync="${esc(f.id)}">Retry w/ Proxy</button>` : ""}
                   ${f.url ? `<button type="button" class="btn btn-sm" data-feed-sync="${esc(f.id)}">Sync</button>` : ""}
                   <button type="button" class="row-delete" style="opacity:0.65" data-feed-delete="${esc(f.id)}" title="Remove calendar">×</button>
@@ -1627,6 +1843,9 @@
         if (f) { f.enabled = chk.checked; saveState(); render(); }
       });
     });
+    modalBody.querySelectorAll("[data-feed-labels]").forEach((btn) => {
+      btn.addEventListener("click", () => openMapLabelsModal(btn.dataset.feedLabels));
+    });
     modalBody.querySelectorAll("[data-feed-delete]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.externalCalendars = state.externalCalendars.filter((x) => x.id !== btn.dataset.feedDelete);
@@ -1689,16 +1908,37 @@
     const feeds = state.externalCalendars || [];
     const hasUrlFeeds = feeds.some((f) => !!f.url);
 
+    const sourceChips = [];
+    feeds.forEach((f) => {
+      const subs = getSubCalendarSummary(f);
+      if (subs.length > 1) {
+        const subMaps = f.subMappings || {};
+        subs.forEach((s) => {
+          const sm = subMaps[s.name] || {};
+          const off = f.enabled === false || sm.enabled === false;
+          const col = sm.color || s.originalColor || f.color || "#2f5170";
+          sourceChips.push(`
+            <button type="button" class="feed-chip ${off ? "off" : ""}" data-action="toggle-sub-chip" data-feed-id="${esc(f.id)}" data-sub="${esc(s.name)}" title="Toggle ${esc(s.name)}">
+              <span class="feed-chip-dot" style="background:${esc(col)};"></span>
+              ${esc(s.name)} (${s.count})
+            </button>
+          `);
+        });
+      } else {
+        sourceChips.push(`
+          <button type="button" class="feed-chip ${f.enabled === false ? "off" : ""}" data-action="toggle-feed-chip" data-id="${esc(f.id)}" title="Toggle ${esc(f.name)}">
+            <span class="feed-chip-dot" style="background:${esc(f.color || "#2f5170")};"></span>
+            ${esc(f.name)} (${(f.events || []).length})
+          </button>
+        `);
+      }
+    });
+
     const feedsBarHtml = feeds.length
       ? `<div class="cal-feeds-bar">
           <span style="font-family:var(--font-mono);font-size:10px;text-transform:uppercase;letter-spacing:0.1em;color:var(--ink-muted);">Sources:</span>
           <span class="feed-chip"><span class="feed-chip-dot" style="background:var(--accent);"></span>Life OS</span>
-          ${feeds.map((f) => `
-            <button type="button" class="feed-chip ${f.enabled === false ? "off" : ""}" data-action="toggle-feed-chip" data-id="${esc(f.id)}" title="Toggle ${esc(f.name)}">
-              <span class="feed-chip-dot" style="background:${esc(f.color || "#2f5170")};"></span>
-              ${esc(f.name)} (${(f.events || []).length})
-            </button>
-          `).join("")}
+          ${sourceChips.join("")}
         </div>`
       : "";
 
@@ -1709,6 +1949,7 @@
       cells.push(`<div class="cal-day other-month"><div class="cal-day-num"><span>${d}</span></div></div>`);
     }
     // Current month days
+    const maxVisible = state.sidebarCollapsed ? 5 : 3;
     for (let d = 1; d <= daysInMonth; d++) {
       const iso = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
       const isToday = iso === TODAY_ISO;
@@ -1716,14 +1957,14 @@
       cells.push(`
         <div class="cal-day ${isToday ? "is-today" : ""}" data-action="add-event-date" data-date="${iso}" title="Click empty space to add event">
           <div class="cal-day-num"><span>${d}</span></div>
-          ${dayEvents.slice(0, 3).map((ev) => {
+          ${dayEvents.slice(0, maxVisible).map((ev) => {
             const chipStyle = ev.external ? `background:${esc(ev.color || "#2f5170")};color:#ffffff;` : "";
             const label = ev.external && ev.timeLabel && ev.timeLabel !== "All day"
               ? `${ev.timeLabel.replace(":00 ", " ")} ${ev.title}`
               : ev.title;
             return `<button type="button" class="cal-event-chip ${ev.external ? "is-external" : tagClass(ev.category)}" style="${chipStyle}" data-action="open-event" data-id="${esc(ev.id)}" data-external="${ev.external ? "1" : "0"}">${esc(label)}</button>`;
           }).join("")}
-          ${dayEvents.length > 3 ? `<div style="font-size:10px;color:var(--ink-muted);">+${dayEvents.length - 3} more</div>` : ""}
+          ${dayEvents.length > maxVisible ? `<div style="font-size:10px;color:var(--ink-muted);">+${dayEvents.length - maxVisible} more</div>` : ""}
         </div>
       `);
     }
@@ -1779,7 +2020,7 @@
         </div>
       </div>
 
-      <div class="split-main-rail" style="grid-template-columns:minmax(0,1.75fr) minmax(270px,1fr);">
+      <div class="split-main-rail cal-split">
         <section class="card">
           ${feedsBarHtml}
           <div class="cal-toolbar">
@@ -2475,6 +2716,20 @@
       case "sync-all-cals":
         syncAllCalendarFeeds();
         break;
+      case "toggle-sub-chip": {
+        const f = (state.externalCalendars || []).find((x) => x.id === target.dataset.feedId);
+        const subName = target.dataset.sub;
+        if (f && subName) {
+          if (!f.subMappings) f.subMappings = {};
+          if (!f.subMappings[subName]) f.subMappings[subName] = {};
+          const cur = f.subMappings[subName].enabled !== false;
+          f.subMappings[subName].enabled = !cur;
+          if (!cur && f.enabled === false) f.enabled = true;
+          saveState();
+          render();
+        }
+        break;
+      }
       case "toggle-feed-chip": {
         const f = (state.externalCalendars || []).find((x) => x.id === target.dataset.id);
         if (f) {
@@ -2714,6 +2969,7 @@
   });
 
   // Boot
+  applySidebarState();
   setTab(state.activeTab || "overview");
 
   // Silent background auto-sync for live feeds (if last synced > 5 min ago)

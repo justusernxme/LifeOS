@@ -151,6 +151,7 @@ window.LIFE_OS_THEME_PRESETS = [
 window.createDefaultState = function () {
   return {
     activeTab: "overview",
+    sidebarCollapsed: false,
     customThemes: {},
 
     /* Main Quests (Home / The Overview) */
@@ -248,6 +249,7 @@ window.createDefaultState = function () {
     calFilter: "All",
     calAutoSync: true,
     externalCalendars: [],
+    eventOverrides: {},
     events: [
       { id: "ev1", date: "2026-12-19", title: "Review Gympulse UI", category: "Gympulse" },
       { id: "ev2", date: "2026-12-21", title: "Upper A + HIIT", category: "Fitness" },
