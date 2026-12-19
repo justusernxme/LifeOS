@@ -1120,15 +1120,17 @@
     return url;
   }
 
-  async function fetchICSFromUrl(rawUrl, useProxy) {
-    const url = normalizeCalendarUrl(rawUrl);
-    if (!/^https?:\/\//i.test(url)) {
-      throw new Error("Please enter a valid https:// or webcal:// .ics URL.");
-    }
-    const targetUrl = useProxy
-      ? `https://corsproxy.io/?url=${encodeURIComponent(url)}`
-      : url;
-    const res = await fetch(targetUrl);
+  function getProxyCandidates(url) {
+    const encoded = encodeURIComponent(url);
+    return [
+      `https://api.allorigins.win/raw?url=${encoded}`,
+      `https://corsproxy.io/?url=${encoded}`,
+      `https://api.codetabs.com/v1/proxy?quest=${encoded}`
+    ];
+  }
+
+  async function fetchTextValidateICS(targetUrl) {
+    const res = await fetch(targetUrl, { cache: "no-store" });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status} while fetching calendar.`);
     }
@@ -1137,6 +1139,38 @@
       throw new Error("URL did not return a valid iCal (.ics) feed.");
     }
     return text;
+  }
+
+  async function fetchICSFromUrl(rawUrl, useProxy) {
+    const url = normalizeCalendarUrl(rawUrl);
+    if (!/^https?:\/\//i.test(url)) {
+      throw new Error("Please enter a valid https:// or webcal:// .ics URL.");
+    }
+
+    if (!useProxy) {
+      try {
+        return await fetchTextValidateICS(url);
+      } catch (err) {
+        const msg = String(err && err.message || "");
+        if (/failed to fetch|networkerror|load failed/i.test(msg) || err instanceof TypeError) {
+          throw new Error("Blocked by browser CORS (Google Calendar requires Proxy or Upload .ics).");
+        }
+        throw err;
+      }
+    }
+
+    const candidates = getProxyCandidates(url);
+    let lastErr = null;
+    for (const candidate of candidates) {
+      try {
+        return await fetchTextValidateICS(candidate);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw new Error(
+      `All proxy attempts failed (${lastErr?.message || "network error"}). Try Upload .ics for a guaranteed private import.`
+    );
   }
 
   async function syncCalendarFeed(feedId) {
@@ -1268,15 +1302,18 @@
               ? `<span style="color:var(--danger);">${esc(f.lastError)}</span>`
               : `${(f.events || []).length} events${f.lastSynced ? ` · synced ${new Date(f.lastSynced).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}`;
             return `
-              <div class="cal-source-item">
+              <div class="cal-source-item" style="flex-wrap:wrap;">
                 <input type="checkbox" class="check-box" ${f.enabled !== false ? "checked" : ""} data-feed-toggle="${esc(f.id)}" title="Show/hide calendar" />
                 <span class="feed-chip-dot" style="background:${esc(f.color || "#2f5170")};"></span>
                 <div class="cal-source-info">
                   <div class="cal-source-name">${esc(f.name)}</div>
-                  <div class="cal-source-meta">${esc(f.category)} · ${f.url ? "URL feed" : "Imported .ics"} · ${syncText}</div>
+                  <div class="cal-source-meta">${esc(f.category)} · ${f.url ? (f.useProxy ? "URL (Proxy)" : "URL (Direct)") : "Imported .ics"} · ${syncText}</div>
                 </div>
-                ${f.url ? `<button type="button" class="btn btn-sm" data-feed-sync="${esc(f.id)}">Sync</button>` : ""}
-                <button type="button" class="row-delete" style="opacity:0.65" data-feed-delete="${esc(f.id)}" title="Remove calendar">×</button>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  ${f.url && !f.useProxy && f.lastError ? `<button type="button" class="btn btn-sm btn-primary" data-feed-proxy-sync="${esc(f.id)}">Retry w/ Proxy</button>` : ""}
+                  ${f.url ? `<button type="button" class="btn btn-sm" data-feed-sync="${esc(f.id)}">Sync</button>` : ""}
+                  <button type="button" class="row-delete" style="opacity:0.65" data-feed-delete="${esc(f.id)}" title="Remove calendar">×</button>
+                </div>
               </div>
             `;
           }).join("")}
@@ -1295,15 +1332,15 @@
             </div>
           </div>
           <div class="form-field"><label class="form-label">iCal / .ics Feed URL</label><input class="input" name="url" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics" required /></div>
+          <label class="cal-check-inline">
+            <input type="checkbox" class="check-box" name="useProxy" style="width:16px;height:16px;" />
+            <span>Use CORS proxy fallback for <strong>Google Calendar</strong> (tries AllOrigins / corsproxy / CodeTabs). <em>Privacy note:</em> routes the feed URL through a public relay — use <strong>Upload .ics</strong> to keep private calendars 100% local.</span>
+          </label>
           <div class="form-row-2" style="align-items:center;">
             <div class="form-field" style="margin-bottom:0;"><label class="form-label">Badge Color</label><input class="color-input" type="color" name="color" value="#2f5170" style="width:100%;height:36px;" /></div>
             <div class="form-field" style="margin-bottom:0;"></div>
           </div>
-          <label class="cal-check-inline">
-            <input type="checkbox" class="check-box" name="useProxy" style="width:16px;height:16px;" />
-            <span>Use CORS proxy fallback (<code>corsproxy.io</code>) if direct fetch is blocked. <em>Note:</em> this sends the feed URL through a third-party relay — for private calendars, prefer <strong>Upload .ics</strong>.</span>
-          </label>
-          <div class="modal-actions" style="margin-top:8px;">
+          <div class="modal-actions" style="margin-top:12px;">
             <button type="submit" class="btn btn-primary" id="calUrlSubmitBtn">Connect &amp; Sync</button>
           </div>
         </form>`
@@ -1443,6 +1480,24 @@
         showToast("Calendar removed");
       });
     });
+    modalBody.querySelectorAll("[data-feed-proxy-sync]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const f = state.externalCalendars.find((x) => x.id === btn.dataset.feedProxySync);
+        if (!f) return;
+        f.useProxy = true;
+        saveState();
+        btn.textContent = "Syncing…";
+        btn.disabled = true;
+        try {
+          await syncCalendarFeed(f.id);
+          showToast(`Synced ${f.name} (${f.events.length} events)`);
+        } catch {
+          showToast("Proxy sync failed — try Upload .ics");
+        }
+        render();
+        openManageCalendarsModal();
+      });
+    });
     modalBody.querySelectorAll("[data-feed-sync]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         btn.textContent = "…";
@@ -1451,7 +1506,7 @@
           await syncCalendarFeed(btn.dataset.feedSync);
           showToast("Calendar synced");
         } catch {
-          showToast("Sync failed — check CORS / URL");
+          showToast("Sync failed — try Retry w/ Proxy or Upload .ics");
         }
         render();
         openManageCalendarsModal();
