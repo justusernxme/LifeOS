@@ -71,13 +71,334 @@
     }
   }
 
-  function saveState() {
+  const CLOUD_CFG_KEY = "lifeos_cloud_cfg_v1";
+  let cloudCfg = loadCloudCfg();
+  let cloudPushTimer = null;
+  let cloudSyncInFlight = false;
+  let lastCloudPullAttempt = 0;
+
+  function loadCloudCfg() {
+    try {
+      const raw = localStorage.getItem(CLOUD_CFG_KEY);
+      if (!raw) return { url: "", token: "", enabled: false, lastSynced: 0, lastError: "" };
+      return Object.assign({ url: "", token: "", enabled: false, lastSynced: 0, lastError: "" }, JSON.parse(raw));
+    } catch {
+      return { url: "", token: "", enabled: false, lastSynced: 0, lastError: "" };
+    }
+  }
+
+  function saveCloudCfg() {
+    try {
+      localStorage.setItem(CLOUD_CFG_KEY, JSON.stringify(cloudCfg));
+    } catch {
+      // ignore quota errors
+    }
+  }
+
+  function updateSyncIndicator(mode, text) {
+    const dot = document.getElementById("syncDot");
+    const label = document.getElementById("syncStatusText");
+    if (!dot || !label) return;
+    dot.classList.remove("syncing", "error", "off");
+    if (mode === "syncing") {
+      dot.classList.add("syncing");
+      label.textContent = text || "Syncing…";
+    } else if (mode === "error") {
+      dot.classList.add("error");
+      label.textContent = text || "Sync error — click";
+    } else if (mode === "synced") {
+      const t = cloudCfg.lastSynced
+        ? new Date(cloudCfg.lastSynced).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+        : "now";
+      label.textContent = text || `Synced · ${t}`;
+    } else {
+      dot.classList.add("off");
+      label.textContent = text || "Saved locally · Sync";
+    }
+  }
+
+  function saveState(opts = {}) {
+    if (!opts.skipCloud) {
+      state._updatedAt = Date.now();
+    }
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch {
       // ignore quota errors
     }
+    if (!opts.skipCloud && cloudCfg.enabled && cloudCfg.url) {
+      scheduleCloudPush();
+    }
   }
+
+  function scheduleCloudPush() {
+    clearTimeout(cloudPushTimer);
+    updateSyncIndicator("syncing", "Pending sync…");
+    cloudPushTimer = setTimeout(() => {
+      pushToCloud({ silent: true });
+    }, 1800);
+  }
+
+  async function pushToCloud(opts = {}) {
+    if (!cloudCfg.url) return false;
+    if (cloudSyncInFlight && opts.silent) return false;
+    cloudSyncInFlight = true;
+    updateSyncIndicator("syncing", "Saving to Drive…");
+    try {
+      const ts = Number(state._updatedAt || Date.now());
+      state._updatedAt = ts;
+      const res = await fetch(cloudCfg.url, {
+        method: "POST",
+        redirect: "follow",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "save",
+          token: cloudCfg.token || "",
+          state,
+          updatedAt: ts
+        })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      let data;
+      try { data = JSON.parse(text); } catch {
+        throw new Error("Non-JSON response — redeploy Apps Script as Web App (Anyone).");
+      }
+      if (!data.ok) throw new Error(data.error || "Cloud save failed.");
+      cloudCfg.lastSynced = Date.now();
+      cloudCfg.lastError = "";
+      saveCloudCfg();
+      updateSyncIndicator("synced");
+      if (!opts.silent) showToast("Saved to Google Drive");
+      return true;
+    } catch (err) {
+      cloudCfg.lastError = err.message || "Could not reach Apps Script.";
+      saveCloudCfg();
+      updateSyncIndicator("error", "Sync error — click");
+      if (!opts.silent) showToast(`Push failed: ${cloudCfg.lastError}`);
+      return false;
+    } finally {
+      cloudSyncInFlight = false;
+    }
+  }
+
+  async function fetchCloudSnapshot(url, token) {
+    const u = new URL(String(url || "").trim());
+    u.searchParams.set("action", "load");
+    if (token) u.searchParams.set("token", token);
+    const res = await fetch(u.toString(), { redirect: "follow", cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch {
+      throw new Error("Non-JSON response — check Web App access (Anyone) & redeploy New version.");
+    }
+    if (!data.ok) throw new Error(data.error || "Cloud load failed.");
+    return data;
+  }
+
+  async function pullFromCloud(opts = {}) {
+    if (!cloudCfg.url) return { ok: false };
+    if (cloudSyncInFlight && opts.silent) return { ok: false };
+    cloudSyncInFlight = true;
+    lastCloudPullAttempt = Date.now();
+    updateSyncIndicator("syncing", "Checking cloud…");
+    try {
+      const data = await fetchCloudSnapshot(cloudCfg.url, cloudCfg.token);
+      const remoteTs = Number(data.updatedAt || 0);
+      const localTs = Number(state._updatedAt || 0);
+
+      if (data.empty || !data.state) {
+        cloudCfg.lastSynced = Date.now();
+        cloudCfg.lastError = "";
+        saveCloudCfg();
+        if (opts.pushIfEmpty) {
+          cloudSyncInFlight = false;
+          await pushToCloud({ silent: !!opts.silent });
+        } else {
+          updateSyncIndicator("synced");
+          if (!opts.silent) showToast("Cloud is empty — push this device first");
+        }
+        return { ok: true, empty: true };
+      }
+
+      if (opts.force || remoteTs > localTs) {
+        state = Object.assign(window.createDefaultState(), data.state);
+        state._updatedAt = remoteTs || Date.now();
+        saveState({ skipCloud: true });
+        applySidebarState();
+        setTab(state.activeTab || "overview");
+        cloudCfg.lastSynced = Date.now();
+        cloudCfg.lastError = "";
+        saveCloudCfg();
+        updateSyncIndicator("synced");
+        if (!opts.silent || remoteTs > localTs) showToast("Synced latest data from cloud");
+        return { ok: true, updated: true };
+      }
+
+      cloudCfg.lastSynced = Date.now();
+      cloudCfg.lastError = "";
+      saveCloudCfg();
+      if (opts.autoPushIfNewer && localTs > remoteTs) {
+        cloudSyncInFlight = false;
+        await pushToCloud({ silent: true });
+        return { ok: true, pushed: true };
+      }
+      updateSyncIndicator("synced");
+      if (!opts.silent) showToast("Already up to date");
+      return { ok: true, updated: false };
+    } catch (err) {
+      cloudCfg.lastError = err.message || "Could not load from cloud.";
+      saveCloudCfg();
+      updateSyncIndicator("error", "Sync error — click");
+      if (!opts.silent) showToast(`Pull failed: ${cloudCfg.lastError}`);
+      return { ok: false, error: cloudCfg.lastError };
+    } finally {
+      cloudSyncInFlight = false;
+    }
+  }
+
+  function openCloudSyncModal() {
+    const gasFeed = (state.externalCalendars || []).find((f) => f.sourceType === "gas" && f.url);
+    const connected = !!cloudCfg.enabled && !!cloudCfg.url;
+    const statusHtml = connected
+      ? `<div class="cal-source-item" style="margin-bottom:14px;">
+          <span class="sync-dot ${cloudCfg.lastError ? "error" : ""}"></span>
+          <div class="cal-source-info">
+            <div class="cal-source-name">Connected to Google Drive (<code>life-os-sync.json</code>)</div>
+            <div class="cal-source-meta">${
+              cloudCfg.lastError
+                ? `<span style="color:var(--danger);">${esc(cloudCfg.lastError)}</span>`
+                : `Last synced: ${cloudCfg.lastSynced ? new Date(cloudCfg.lastSynced).toLocaleString() : "Ready"}`
+            }</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
+          <button type="button" class="btn btn-sm btn-primary" id="btnCloudPull">↓ Pull from Cloud</button>
+          <button type="button" class="btn btn-sm" id="btnCloudPush">↑ Push This Device</button>
+          <button type="button" class="btn btn-sm" id="btnCloudDisconnect" style="color:var(--danger);">Disconnect</button>
+        </div>`
+      : "";
+
+    openModal(
+      "PC ↔ Phone Cloud Sync",
+      `<div>
+        <div class="cal-guide">
+          Syncs your <strong>entire Life OS</strong> (tasks, colors, habits, sleep, workouts, trips, calendar labels) privately via a single file (<code>life-os-sync.json</code>) inside <strong>your own Google Drive</strong>. No third-party servers.
+          <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" id="btnCopySyncScript">Copy Updated Apps Script</button>
+            ${gasFeed ? `<button type="button" class="btn btn-sm" id="btnReuseGasUrl">Use My Calendar Script URL</button>` : ""}
+          </div>
+        </div>
+        ${statusHtml}
+        <form id="cloudSyncForm">
+          <div class="form-field">
+            <label class="form-label">Google Apps Script Web App URL</label>
+            <input class="input" name="url" id="cloudUrlInput" value="${esc(cloudCfg.url || "")}" placeholder="https://script.google.com/macros/s/.../exec" required />
+          </div>
+          <div class="form-field">
+            <label class="form-label">Secret Token (optional — must match SECRET_TOKEN)</label>
+            <input class="input" name="token" id="cloudTokenInput" value="${esc(cloudCfg.token || "")}" placeholder="Leave blank if SECRET_TOKEN is empty" />
+          </div>
+          <div class="cal-guide" style="margin-top:6px;">
+            <strong>Already using Google Calendar sync?</strong> Paste the updated <code>google-calendar-sync.gs</code> into your project at <a href="https://script.google.com" target="_blank" rel="noopener">script.google.com</a>, then click <strong>Deploy → Manage deployments → Edit → New version → Deploy</strong> (keeps the same URL) and approve Drive access.
+            <br/><span style="display:inline-block;margin-top:6px;"><strong>On your phone:</strong> Open your GitHub Pages link → add to Home Screen → open Cloud Sync → paste the same URL → click <strong>Pull</strong>.</span>
+          </div>
+          <div class="modal-actions" style="justify-content:flex-end;">
+            <button type="submit" class="btn btn-primary" id="btnCloudConnect">${connected ? "Update & Sync" : "Connect Cloud Sync"}</button>
+          </div>
+        </form>
+      </div>`,
+      (fd) => {
+        const url = String(fd.get("url") || "").trim();
+        const token = String(fd.get("token") || "").trim();
+        if (!/^https:\/\/script\.google\.com\//i.test(url)) {
+          showToast("URL must start with https://script.google.com/");
+          return false;
+        }
+        const btn = document.getElementById("btnCloudConnect");
+        if (btn) { btn.textContent = "Checking Drive…"; btn.disabled = true; }
+        fetchCloudSnapshot(url, token)
+          .then((data) => {
+            cloudCfg = { url, token, enabled: true, lastSynced: Date.now(), lastError: "" };
+            saveCloudCfg();
+            if (data.empty || !data.state) {
+              pushToCloud({ silent: true }).then(() => {
+                openCloudSyncModal();
+                showToast("Connected & uploaded this device!");
+              });
+              return;
+            }
+            // Ask safely whether to pull existing cloud state or push this device!
+            modalBody.innerHTML = `
+              <div class="cal-guide">
+                <strong>Existing Life OS backup found in Google Drive!</strong><br/>
+                Last updated: <strong>${data.updatedAt ? new Date(data.updatedAt).toLocaleString() : "Unknown"}</strong><br/>
+                Which copy do you want to keep?
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <button type="button" class="btn btn-primary" id="btnChoosePull" style="justify-content:center;">↓ Use Cloud Data (recommended on Phone / new device)</button>
+                <button type="button" class="btn" id="btnChoosePush" style="justify-content:center;">↑ Upload This Device's Data (overwrite cloud)</button>
+              </div>
+            `;
+            document.getElementById("btnChoosePull").addEventListener("click", () => {
+              state = Object.assign(window.createDefaultState(), data.state);
+              state._updatedAt = Number(data.updatedAt || Date.now());
+              saveState({ skipCloud: true });
+              applySidebarState();
+              setTab(state.activeTab || "overview");
+              updateSyncIndicator("synced");
+              closeModal();
+              showToast("Loaded your Life OS from Google Drive!");
+            });
+            document.getElementById("btnChoosePush").addEventListener("click", async () => {
+              await pushToCloud({ silent: false });
+              closeModal();
+            });
+          })
+          .catch((err) => {
+            cloudCfg.lastError = err.message || "Could not connect.";
+            saveCloudCfg();
+            updateSyncIndicator("error", "Sync error — click");
+            showToast(cloudCfg.lastError);
+            if (btn) { btn.textContent = "Connect Cloud Sync"; btn.disabled = false; }
+          });
+        return false;
+      },
+      { wide: true, autoFocus: false }
+    );
+
+    document.getElementById("btnCopySyncScript")?.addEventListener("click", () => {
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(GAS_SNIPPET).then(() => showToast("Apps Script copied!")).catch(() => showToast("Copy google-calendar-sync.gs manually"));
+      } else {
+        showToast("Open google-calendar-sync.gs to copy");
+      }
+    });
+    document.getElementById("btnReuseGasUrl")?.addEventListener("click", () => {
+      if (!gasFeed) return;
+      document.getElementById("cloudUrlInput").value = gasFeed.url || "";
+      document.getElementById("cloudTokenInput").value = gasFeed.token || "";
+      showToast("Filled from Calendar Script!");
+    });
+    document.getElementById("btnCloudPull")?.addEventListener("click", async () => {
+      await pullFromCloud({ force: true, silent: false });
+      openCloudSyncModal();
+    });
+    document.getElementById("btnCloudPush")?.addEventListener("click", async () => {
+      await pushToCloud({ silent: false });
+      openCloudSyncModal();
+    });
+    document.getElementById("btnCloudDisconnect")?.addEventListener("click", () => {
+      cloudCfg.enabled = false;
+      saveCloudCfg();
+      updateSyncIndicator("off");
+      openCloudSyncModal();
+      showToast("Cloud sync disconnected");
+    });
+  }
+
+  document.getElementById("btnCloudSync")?.addEventListener("click", openCloudSyncModal);
 
   function showToast(msg) {
     const el = document.getElementById("toast");
@@ -1239,13 +1560,27 @@
 
   const GAS_SNIPPET = [
     'const SECRET_TOKEN = ""; // Optional: e.g. "my-lifeos-key-2026"',
+    'const SYNC_FILE_NAME = "life-os-sync.json";',
     "const DAYS_BACK = 30;",
     "const DAYS_AHEAD = 180;",
-    "",
     'const GOOGLE_EVENT_COLORS = {"1":"#7986cb","2":"#33b679","3":"#8e24aa","4":"#e67c73","5":"#f6bf26","6":"#f4511e","7":"#039be5","8":"#616161","9":"#3f51b5","10":"#0b8043","11":"#d50000"};',
+    'function isAuthorized(token) { return !SECRET_TOKEN || String(token || "") === SECRET_TOKEN; }',
+    "function getSyncFile(create) {",
+    "  const files = DriveApp.getFilesByName(SYNC_FILE_NAME);",
+    "  if (files.hasNext()) return files.next();",
+    "  return create ? DriveApp.createFile(SYNC_FILE_NAME, JSON.stringify({ state: null, updatedAt: 0 }), MimeType.PLAIN_TEXT) : null;",
+    "}",
     "function doGet(e) {",
     "  const params = (e && e.parameter) ? e.parameter : {};",
-    '  if (SECRET_TOKEN && params.token !== SECRET_TOKEN) return jsonResponse({ ok: false, error: "Invalid token." });',
+    '  if (!isAuthorized(params.token)) return jsonResponse({ ok: false, error: "Invalid token." });',
+    '  if (String(params.action || "calendar").toLowerCase() === "load") {',
+    "    try {",
+    "      const f = getSyncFile(false);",
+    "      if (!f) return jsonResponse({ ok: true, empty: true, state: null, updatedAt: 0 });",
+    "      const p = JSON.parse(f.getBlob().getDataAsString() || '{}');",
+    "      return jsonResponse({ ok: true, empty: !p.state, state: p.state || null, updatedAt: Number(p.updatedAt || 0) });",
+    '    } catch (err) { return jsonResponse({ ok: false, error: err && err.message ? err.message : "Load failed." }); }',
+    "  }",
     "  const now = new Date();",
     "  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - DAYS_BACK);",
     "  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + DAYS_AHEAD);",
@@ -1272,9 +1607,17 @@
     "    });",
     "    events.sort((a, b) => a.date.localeCompare(b.date));",
     "    return jsonResponse({ ok: true, syncedAt: new Date().toISOString(), events });",
-    "  } catch (err) {",
-    '    return jsonResponse({ ok: false, error: err && err.message ? err.message : "Failed to read calendar." });',
-    "  }",
+    '  } catch (err) { return jsonResponse({ ok: false, error: err && err.message ? err.message : "Failed to read calendar." }); }',
+    "}",
+    "function doPost(e) {",
+    "  try {",
+    '    const body = JSON.parse((e && e.postData && e.postData.contents) ? e.postData.contents : "{}");',
+    '    if (!isAuthorized(body.token)) return jsonResponse({ ok: false, error: "Invalid token." });',
+    '    if (body.action !== "save" || !body.state) return jsonResponse({ ok: false, error: "Invalid payload." });',
+    "    const ts = Number(body.updatedAt || Date.now());",
+    "    getSyncFile(true).setContent(JSON.stringify({ state: body.state, updatedAt: ts }));",
+    "    return jsonResponse({ ok: true, updatedAt: ts });",
+    '  } catch (err) { return jsonResponse({ ok: false, error: err && err.message ? err.message : "Save failed." }); }',
     "}",
     "function jsonResponse(obj) {",
     "  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);",
@@ -3266,20 +3609,34 @@
   // Boot
   applySidebarState();
   setTab(state.activeTab || "overview");
+  updateSyncIndicator(cloudCfg.enabled && cloudCfg.url ? (cloudCfg.lastError ? "error" : "synced") : "off");
 
-  // Silent background auto-sync for live feeds (if last synced > 5 min ago)
+  // Auto-sync Cloud (PC <-> Phone via Google Drive) & live calendars on open
   setTimeout(() => {
-    if (state.calAutoSync === false) return;
-    const fiveMin = 5 * 60 * 1000;
-    const now = Date.now();
-    const stale = (state.externalCalendars || []).filter((f) => {
-      if (!f.url || f.enabled === false) return false;
-      if (f.sourceType !== "gas" && !f.useProxy) return false;
-      const last = f.lastSynced ? new Date(f.lastSynced).getTime() : 0;
-      return now - last > fiveMin;
-    });
-    if (stale.length) {
-      syncAllCalendarFeeds(true);
+    if (cloudCfg.enabled && cloudCfg.url) {
+      pullFromCloud({ silent: true, autoPushIfNewer: true });
     }
-  }, 600);
+    if (state.calAutoSync !== false) {
+      const fiveMin = 5 * 60 * 1000;
+      const now = Date.now();
+      const stale = (state.externalCalendars || []).filter((f) => {
+        if (!f.url || f.enabled === false) return false;
+        if (f.sourceType !== "gas" && !f.useProxy) return false;
+        const last = f.lastSynced ? new Date(f.lastSynced).getTime() : 0;
+        return now - last > fiveMin;
+      });
+      if (stale.length) {
+        syncAllCalendarFeeds(true);
+      }
+    }
+  }, 550);
+
+  // Pull fresh cloud changes when returning to tab on phone/PC (throttled 30s)
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && cloudCfg.enabled && cloudCfg.url) {
+      if (Date.now() - lastCloudPullAttempt > 30000) {
+        pullFromCloud({ silent: true, autoPushIfNewer: true });
+      }
+    }
+  });
 })();
