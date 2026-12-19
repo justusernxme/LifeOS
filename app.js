@@ -1,0 +1,1688 @@
+/* ==========================================================================
+   Life OS — Interactive StatMaxx Dashboard Application
+   Zero-dependency vanilla JS with automatic localStorage persistence.
+   ========================================================================== */
+
+(function () {
+  "use strict";
+
+  const STORAGE_KEY = window.LIFE_OS_STORAGE_KEY || "lifeos_statmaxx_v1";
+  const TODAY_ISO = window.LIFE_OS_TODAY || getTodayISO();
+
+  const TAB_THEMES = {
+    overview: "overview",
+    today: "today",
+    habits: "habits",
+    calendar: "calendar",
+    uni: "uni",
+    projects: "projects",
+    fitness: "fitness",
+    travel: "travel"
+  };
+
+  let state = loadState();
+
+  /* -------------------- Utilities -------------------- */
+  function uid(prefix = "id") {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function esc(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function getTodayISO() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function parseISO(iso) {
+    const [y, m, d] = iso.split("-").map(Number);
+    return new Date(y, m - 1, d);
+  }
+
+  function formatShortDate(iso) {
+    const d = parseISO(iso);
+    return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  }
+
+  function daysUntil(iso) {
+    const target = parseISO(iso);
+    const today = parseISO(TODAY_ISO);
+    return Math.round((target - today) / (1000 * 60 * 60 * 24));
+  }
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return window.createDefaultState();
+      const parsed = JSON.parse(raw);
+      return Object.assign(window.createDefaultState(), parsed);
+    } catch {
+      return window.createDefaultState();
+    }
+  }
+
+  function saveState() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // ignore quota errors
+    }
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById("toast");
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => el.classList.remove("show"), 2100);
+  }
+
+  function tagClass(category) {
+    if (category === "Uni HQ") return "tag-uni";
+    if (category === "Gympulse") return "tag-gympulse";
+    if (category === "Fitness") return "tag-fitness";
+    return "tag-worklife";
+  }
+
+  /* -------------------- Computed Metrics -------------------- */
+  function getAvgSleep() {
+    const arr = state.sleepHours || [];
+    if (!arr.length) return "0.0";
+    const sum = arr.reduce((a, b) => a + Number(b || 0), 0);
+    return (sum / arr.length).toFixed(1);
+  }
+
+  function getGymCount() {
+    const vals = Object.values(state.gymCompleted || {});
+    return vals.filter(Boolean).length;
+  }
+
+  function getHiitCount() {
+    return (state.hiitSessions || []).filter((s) => s.done).length;
+  }
+
+  function getHabitsPct() {
+    const habits = state.habits || [];
+    let total = 0;
+    let done = 0;
+    habits.forEach((h) => {
+      (h.days || []).forEach((v) => {
+        total++;
+        if (v) done++;
+      });
+    });
+    return total ? Math.round((done / total) * 100) : 0;
+  }
+
+  function getTodayPendingCount() {
+    const top3 = (state.todayTop3 || []).filter((x) => !x.done).length;
+    const urgent = (state.needsYou || []).filter((x) => !x.done).length;
+    return top3 + urgent;
+  }
+
+  function updateSidebarBadges() {
+    const badge = document.getElementById("badgeToday");
+    if (badge) badge.textContent = String(getTodayPendingCount());
+
+    const d = parseISO(TODAY_ISO);
+    const full = d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+    const short = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    const sd = document.getElementById("sidebarDate");
+    const md = document.getElementById("mobileDate");
+    if (sd) sd.textContent = full.replace(", ", " · ");
+    if (md) md.textContent = short;
+  }
+
+  /* -------------------- Modal Engine -------------------- */
+  const modalOverlay = document.getElementById("modalOverlay");
+  const modalTitle = document.getElementById("modalTitle");
+  const modalBody = document.getElementById("modalBody");
+  let currentModalSubmit = null;
+
+  function openModal(title, html, onSubmit) {
+    modalTitle.textContent = title;
+    modalBody.innerHTML = html;
+    currentModalSubmit = onSubmit;
+    modalOverlay.hidden = false;
+    const firstInput = modalBody.querySelector("input, select, textarea");
+    if (firstInput) setTimeout(() => firstInput.focus(), 40);
+  }
+
+  function closeModal() {
+    modalOverlay.hidden = true;
+    modalBody.innerHTML = "";
+    currentModalSubmit = null;
+  }
+
+  document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
+  modalOverlay.addEventListener("click", (e) => {
+    if (e.target === modalOverlay) closeModal();
+  });
+  modalBody.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (typeof currentModalSubmit === "function") {
+      const fd = new FormData(e.target);
+      currentModalSubmit(fd);
+    }
+    closeModal();
+  });
+
+  /* -------------------- Navigation -------------------- */
+  function setTab(tab) {
+    if (!TAB_THEMES[tab]) tab = "overview";
+    state.activeTab = tab;
+    saveState();
+    document.body.dataset.theme = TAB_THEMES[tab];
+
+    document.querySelectorAll(".nav-pill").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.tab === tab);
+    });
+
+    // Close mobile sidebar
+    document.getElementById("sidebar").classList.remove("open");
+    document.getElementById("sidebarBackdrop").classList.remove("open");
+
+    render();
+    document.getElementById("mainViewport").scrollTo?.({ top: 0 });
+    window.scrollTo({ top: 0 });
+  }
+
+  document.getElementById("navList").addEventListener("click", (e) => {
+    const pill = e.target.closest(".nav-pill");
+    if (pill) setTab(pill.dataset.tab);
+  });
+
+  document.getElementById("mobileMenuBtn").addEventListener("click", () => {
+    document.getElementById("sidebar").classList.toggle("open");
+    document.getElementById("sidebarBackdrop").classList.toggle("open");
+  });
+  document.getElementById("sidebarBackdrop").addEventListener("click", () => {
+    document.getElementById("sidebar").classList.remove("open");
+    document.getElementById("sidebarBackdrop").classList.remove("open");
+  });
+
+  /* -------------------- Export / Import / Reset -------------------- */
+  document.getElementById("btnExport").addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `life-os-backup-${TODAY_ISO}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Backup exported");
+  });
+
+  document.getElementById("btnImportTrigger").addEventListener("click", () => {
+    document.getElementById("importFileInput").click();
+  });
+
+  document.getElementById("importFileInput").addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const imported = JSON.parse(String(reader.result));
+        state = Object.assign(window.createDefaultState(), imported);
+        saveState();
+        setTab(state.activeTab || "overview");
+        showToast("Backup restored");
+      } catch {
+        showToast("Invalid JSON file");
+      }
+      e.target.value = "";
+    };
+    reader.readAsText(file);
+  });
+
+  document.getElementById("btnReset").addEventListener("click", () => {
+    if (confirm("Reset Life OS back to the starter layout? Your current local changes will be replaced.")) {
+      state = window.createDefaultState();
+      saveState();
+      setTab("overview");
+      showToast("Reset to defaults");
+    }
+  });
+
+  /* ==========================================================================
+     VIEW RENDERERS
+     ========================================================================== */
+
+  function render() {
+    updateSidebarBadges();
+    const container = document.getElementById("viewContainer");
+    const renderers = {
+      overview: renderOverview,
+      today: renderToday,
+      habits: renderHabits,
+      calendar: renderCalendar,
+      uni: renderUni,
+      projects: renderProjects,
+      fitness: renderFitness,
+      travel: renderTravel
+    };
+    const fn = renderers[state.activeTab] || renderOverview;
+    container.innerHTML = fn();
+    // Re-trigger subtle transition animation cleanly
+    container.style.animation = "none";
+    void container.offsetWidth;
+    container.style.animation = "";
+  }
+
+  /* -------------------- 1. THE OVERVIEW (HOME) -------------------- */
+  function renderOverview() {
+    const questsHtml = state.quests.map((q, i) => `
+      <div class="quest-card">
+        <div class="quest-top">
+          <div>
+            <div class="quest-num">MAIN QUEST 0${i + 1}</div>
+            <h3 class="quest-title">${esc(q.title)}</h3>
+          </div>
+          <span class="quest-pct">${q.progress}%</span>
+        </div>
+        <p class="quest-milestone">${esc(q.milestone)}</p>
+        <div class="progress-track">
+          <div class="progress-fill" style="width:${q.progress}%"></div>
+        </div>
+        <div class="quest-controls">
+          <input class="quest-slider" type="range" min="0" max="100" value="${q.progress}" data-action="quest-slide" data-id="${q.id}" aria-label="Update progress for ${esc(q.title)}" />
+          <button class="btn btn-sm" data-action="goto-tab" data-tab="${q.targetTab}">Open HQ →</button>
+        </div>
+      </div>
+    `).join("");
+
+    const dueSorted = [...state.dueSoon].sort((a, b) => a.date.localeCompare(b.date));
+    const dueHtml = dueSorted.map((d) => {
+      const diff = daysUntil(d.date);
+      const label = diff < 0 ? `${Math.abs(diff)}d ago` : diff === 0 ? "Today" : `${diff}d left`;
+      const urgent = diff <= 3 && diff >= 0;
+      return `
+        <div class="due-item">
+          <div>
+            <div class="due-title">${esc(d.title)}</div>
+            <div class="due-date">${formatShortDate(d.date)} · ${esc(d.tag)}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="due-countdown ${urgent ? "urgent" : ""}">${label}</span>
+            <button class="row-delete" data-action="delete-due" data-id="${d.id}" title="Remove">×</button>
+          </div>
+        </div>
+      `;
+    }).join("") || `<p style="color:var(--ink-muted);margin:0;">Nothing urgent coming up.</p>`;
+
+    return `
+      <div class="page-header">
+        <div>
+          <div class="page-eyebrow">Home · Quiet Focus</div>
+          <h2 class="page-title">The <em>Overview</em></h2>
+          <p class="page-subtitle">One main thing at a time. Track your three big arcs and pick the highest-leverage move today.</p>
+        </div>
+        <div class="header-actions">
+          <button class="btn" data-action="add-due">+ Add Countdown</button>
+          <button class="btn btn-primary" data-action="goto-tab" data-tab="today">Open Today →</button>
+        </div>
+      </div>
+
+      <div class="split-main-rail">
+        <div class="stack">
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Big Picture</div>
+                <h3 class="card-title">Main Quests</h3>
+              </div>
+              <span class="pill pill-mono">${state.quests.length} active</span>
+            </div>
+            <div class="stack-sm" style="gap:14px;">
+              ${questsHtml}
+            </div>
+          </section>
+
+          <div class="overview-stat-strip">
+            <div class="mini-stat" style="cursor:pointer" data-action="goto-tab" data-tab="habits">
+              <div class="mini-stat-label">Avg Sleep</div>
+              <div class="mini-stat-value">${getAvgSleep()}h</div>
+            </div>
+            <div class="mini-stat" style="cursor:pointer" data-action="goto-tab" data-tab="fitness">
+              <div class="mini-stat-label">Gym / HIIT</div>
+              <div class="mini-stat-value">${getGymCount()}/4 · ${getHiitCount()}/3</div>
+            </div>
+            <div class="mini-stat" style="cursor:pointer" data-action="goto-tab" data-tab="habits">
+              <div class="mini-stat-label">Habits Done</div>
+              <div class="mini-stat-value">${getHabitsPct()}%</div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="stack">
+          <section class="card first-move-card">
+            <div class="card-kicker">First Move</div>
+            <div class="first-move-task ${state.firstMove.done ? "done" : ""}">${esc(state.firstMove.text)}</div>
+            <div class="first-move-meta">${esc(state.firstMove.context)}</div>
+            <div class="first-move-actions">
+              <button class="btn btn-invert" data-action="toggle-first-move">${state.firstMove.done ? "Completed ✓" : "Mark Done"}</button>
+              <button class="btn btn-ghost-inv" data-action="edit-first-move">Swap</button>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Horizon</div>
+                <h3 class="card-title card-title-sm">Due Soon</h3>
+              </div>
+              <button class="btn btn-sm" data-action="goto-tab" data-tab="calendar">Calendar</button>
+            </div>
+            <div>${dueHtml}</div>
+          </section>
+        </aside>
+      </div>
+    `;
+  }
+
+  /* -------------------- 2. TODAY -------------------- */
+  function renderToday() {
+    const frog = state.todayTop3.find((x) => x.isFrog) || state.todayTop3[0];
+    const secondary = state.todayTop3.filter((x) => x.id !== frog?.id);
+
+    const groupedSteps = {};
+    state.questSteps.forEach((s) => {
+      if (!groupedSteps[s.quest]) groupedSteps[s.quest] = [];
+      groupedSteps[s.quest].push(s);
+    });
+
+    const stepsHtml = Object.entries(groupedSteps).map(([quest, items]) => `
+      <div class="quest-step-group">
+        <div class="quest-step-heading">${esc(quest)}</div>
+        ${items.map((item) => `
+          <div class="check-row ${item.done ? "done" : ""}">
+            <input type="checkbox" class="check-box" ${item.done ? "checked" : ""} data-action="toggle-step" data-id="${item.id}" />
+            <div class="check-content">
+              <div class="check-text">${esc(item.text)}</div>
+              <div class="check-meta"><span class="pill pill-mono">${esc(item.duration)}</span></div>
+            </div>
+            <button class="row-delete" data-action="delete-step" data-id="${item.id}">×</button>
+          </div>
+        `).join("")}
+      </div>
+    `).join("");
+
+    const needsHtml = state.needsYou.map((n) => `
+      <div class="check-row urgent-item ${n.done ? "done" : ""}">
+        <input type="checkbox" class="check-box" ${n.done ? "checked" : ""} data-action="toggle-needs" data-id="${n.id}" />
+        <div class="check-content">
+          <div class="check-text">${esc(n.text)}</div>
+          <div class="check-meta"><span class="pill pill-danger">${esc(n.tag)}</span></div>
+        </div>
+        <button class="row-delete" data-action="delete-needs" data-id="${n.id}">×</button>
+      </div>
+    `).join("") || `<p style="color:var(--ink-muted);margin:0;">Inbox zero. Nothing urgent waiting on you.</p>`;
+
+    const morningDone = state.adminMorning.filter((x) => x.done).length;
+    const nightDone = state.adminNight.filter((x) => x.done).length;
+
+    return `
+      <div class="page-header">
+        <div>
+          <div class="page-eyebrow">Daily Command Center · Deep Focus</div>
+          <h2 class="page-title"><em>Today</em></h2>
+          <p class="page-subtitle">Eat the frog first, move each quest forward in 5–25 minutes, and close out clean.</p>
+        </div>
+        <div class="header-actions">
+          <button class="btn" data-action="reset-admin">Reset Morning / Night</button>
+          <button class="btn btn-primary" data-action="add-quest-step">+ Quest Step</button>
+        </div>
+      </div>
+
+      <div class="split-main-rail">
+        <div class="stack">
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Priorities</div>
+                <h3 class="card-title">Today's 3</h3>
+              </div>
+              <button class="btn btn-sm" data-action="edit-top3">Edit Top 3</button>
+            </div>
+            ${frog ? `
+              <div class="frog-card">
+                <div class="frog-label">★ Eat the frog first</div>
+                <div class="frog-row ${frog.done ? "done" : ""}">
+                  <input type="checkbox" class="check-box" ${frog.done ? "checked" : ""} data-action="toggle-top3" data-id="${frog.id}" style="width:22px;height:22px;" />
+                  <div class="frog-title">${esc(frog.text)}</div>
+                </div>
+                <div style="font-size:12.5px;color:var(--ink-muted);margin:8px 0 0 36px;">${esc(frog.meta || "")}</div>
+              </div>
+            ` : ""}
+            ${secondary.map((item, idx) => `
+              <div class="top3-secondary ${item.done ? "done" : ""}">
+                <span class="top3-num">0${idx + 2}</span>
+                <input type="checkbox" class="check-box" ${item.done ? "checked" : ""} data-action="toggle-top3" data-id="${item.id}" />
+                <div style="flex:1;min-width:0;">
+                  <div class="top3-text">${esc(item.text)}</div>
+                  <div style="font-size:12px;color:var(--ink-muted);">${esc(item.meta || "")}</div>
+                </div>
+              </div>
+            `).join("")}
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Micro-Actions (5–25 min)</div>
+                <h3 class="card-title">Next Step on Each Quest</h3>
+              </div>
+            </div>
+            ${stepsHtml}
+          </section>
+        </div>
+
+        <aside class="stack">
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Action Required</div>
+                <h3 class="card-title card-title-sm">Needs You</h3>
+              </div>
+              <button class="btn btn-sm" data-action="add-needs">+ Add</button>
+            </div>
+            ${needsHtml}
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Admin Checklists</div>
+                <h3 class="card-title card-title-sm">Morning</h3>
+              </div>
+              <span class="pill pill-mono">${morningDone}/${state.adminMorning.length}</span>
+            </div>
+            ${state.adminMorning.map((a) => `
+              <div class="check-row ${a.done ? "done" : ""}">
+                <input type="checkbox" class="check-box" ${a.done ? "checked" : ""} data-action="toggle-admin" data-period="morning" data-id="${a.id}" />
+                <div class="check-content"><div class="check-text">${esc(a.text)}</div></div>
+              </div>
+            `).join("")}
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Admin Checklists</div>
+                <h3 class="card-title card-title-sm">Night</h3>
+              </div>
+              <span class="pill pill-mono">${nightDone}/${state.adminNight.length}</span>
+            </div>
+            ${state.adminNight.map((a) => `
+              <div class="check-row ${a.done ? "done" : ""}">
+                <input type="checkbox" class="check-box" ${a.done ? "checked" : ""} data-action="toggle-admin" data-period="night" data-id="${a.id}" />
+                <div class="check-content"><div class="check-text">${esc(a.text)}</div></div>
+              </div>
+            `).join("")}
+          </section>
+        </aside>
+      </div>
+    `;
+  }
+
+  /* -------------------- 3. HABITS & WELLBEING -------------------- */
+  function renderHabits() {
+    const avgSleep = getAvgSleep();
+    const gymCount = getGymCount();
+    const hiitCount = getHiitCount();
+    const habitsPct = getHabitsPct();
+    const selDay = Number(state.selectedSleepDay ?? 6);
+    const maxHours = 10;
+    const targetPct = (7.5 / maxHours) * 100; // 7.5h dashed line
+
+    const barsHtml = state.daysLabels.map((day, idx) => {
+      const h = Number(state.sleepHours[idx] ?? 0);
+      const pct = Math.max(4, Math.min(100, (h / maxHours) * 100));
+      return `
+        <div class="sleep-bar-col ${idx === selDay ? "selected" : ""}" data-action="select-sleep-day" data-idx="${idx}">
+          <span class="sleep-bar-val">${h.toFixed(1)}h</span>
+          <div class="sleep-bar-track">
+            <div class="sleep-bar-fill ${h < 7 ? "low" : ""}" style="height:${pct}%"></div>
+          </div>
+          <span class="sleep-bar-day">${day}</span>
+        </div>
+      `;
+    }).join("");
+
+    const dayHeaders = state.daysLabels.map((d) => `<th>${d}</th>`).join("");
+    const moodRow = state.moodRatings.map((v, idx) =>
+      `<td><button class="rating-cell" data-action="cycle-rating" data-type="mood" data-idx="${idx}" data-v="${v}" title="Click to cycle 1–5">${v}</button></td>`
+    ).join("");
+    const energyRow = state.energyRatings.map((v, idx) =>
+      `<td><button class="rating-cell" data-action="cycle-rating" data-type="energy" data-idx="${idx}" data-v="${v}" title="Click to cycle 1–5">${v}</button></td>`
+    ).join("");
+
+    const habitRows = state.habits.map((h) => `
+      <tr>
+        <td>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span>${esc(h.name)}</span>
+            <button class="row-delete" style="opacity:0.4" data-action="delete-habit" data-id="${h.id}" title="Remove habit">×</button>
+          </div>
+        </td>
+        ${h.days.map((done, idx) => `
+          <td>
+            <button class="habit-toggle-cell ${done ? "done" : ""}" data-action="toggle-habit" data-id="${h.id}" data-idx="${idx}" aria-label="${esc(h.name)} ${state.daysLabels[idx]}">
+              ${done ? "✓" : ""}
+            </button>
+          </td>
+        `).join("")}
+      </tr>
+    `).join("");
+
+    return `
+      <div class="page-header">
+        <div>
+          <div class="page-eyebrow">Dark-Mode Telemetry</div>
+          <h2 class="page-title">Habits &amp; <em>Wellbeing</em></h2>
+          <p class="page-subtitle">Tap any sleep bar to log hours, click mood/energy tiles (1–5), and keep weekly consistency visible.</p>
+        </div>
+        <div class="header-actions">
+          <button class="btn btn-primary" data-action="add-habit">+ Add Habit</button>
+        </div>
+      </div>
+
+      <div class="grid-4" style="margin-bottom:20px;">
+        <div class="kpi-card">
+          <div class="kpi-label">AVG SLEEP</div>
+          <div class="kpi-value">${avgSleep}<span>h</span></div>
+          <div class="kpi-sub">Target 7.5–8.0h / night</div>
+        </div>
+        <div class="kpi-card" style="cursor:pointer" data-action="goto-tab" data-tab="fitness">
+          <div class="kpi-label">GYM SESSIONS</div>
+          <div class="kpi-value"><span>${gymCount}</span>/4</div>
+          <div class="kpi-sub">Synced with Fitness HQ</div>
+        </div>
+        <div class="kpi-card" style="cursor:pointer" data-action="goto-tab" data-tab="fitness">
+          <div class="kpi-label">HIIT</div>
+          <div class="kpi-value"><span>${hiitCount}</span>/3</div>
+          <div class="kpi-sub">5 rounds × 10 min</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">HABITS DONE</div>
+          <div class="kpi-value">${habitsPct}<span>%</span></div>
+          <div class="kpi-sub">Rolling 7-day average</div>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-bottom:20px;">
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-kicker">Interactive Chart</div>
+              <h3 class="card-title card-title-sm">Sleep Duration (7 Days)</h3>
+            </div>
+            <span class="pill pill-mono">${state.daysLabels[selDay]}: ${Number(state.sleepHours[selDay]).toFixed(1)}h</span>
+          </div>
+          <div class="sleep-chart-wrap">
+            <div class="sleep-target-line" style="bottom:${34 + (targetPct * 1.4)}px;">
+              <span>7.5h target</span>
+            </div>
+            <div class="sleep-bars">${barsHtml}</div>
+          </div>
+          <div class="sleep-editor">
+            <span style="font-family:var(--font-mono);font-size:12px;color:var(--accent);">${state.daysLabels[selDay]}</span>
+            <input type="range" min="3" max="10" step="0.1" value="${state.sleepHours[selDay]}" data-action="slide-sleep" data-idx="${selDay}" />
+            <span style="font-family:var(--font-mono);font-size:12.5px;min-width:42px;text-align:right;">${Number(state.sleepHours[selDay]).toFixed(1)}h</span>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-kicker">Daily Pulse (Click to Cycle)</div>
+              <h3 class="card-title card-title-sm">Mood &amp; Energy (1–5)</h3>
+            </div>
+            <span class="pill pill-outline">1 low → 5 peak</span>
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="rating-grid">
+              <thead><tr><th>Metric</th>${dayHeaders}</tr></thead>
+              <tbody>
+                <tr><td>Mood</td>${moodRow}</tr>
+                <tr><td>Energy</td>${energyRow}</tr>
+              </tbody>
+            </table>
+          </div>
+          <div style="margin-top:18px;padding:12px 14px;border-radius:12px;background:var(--surface-2);border:1px solid var(--border);font-size:12.5px;color:var(--ink-muted);">
+            Average Mood: <strong style="color:var(--ink);">${(state.moodRatings.reduce((a, b) => a + b, 0) / 7).toFixed(1)}/5</strong>
+            &nbsp;·&nbsp;
+            Average Energy: <strong style="color:var(--ink);">${(state.energyRatings.reduce((a, b) => a + b, 0) / 7).toFixed(1)}/5</strong>
+          </div>
+        </section>
+      </div>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-kicker">Consistency Matrix</div>
+            <h3 class="card-title card-title-sm">Weekly Habits Tracker</h3>
+          </div>
+          <span class="pill pill-mono">${habitsPct}% complete</span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="rating-grid">
+            <thead><tr><th>Habit</th>${dayHeaders}</tr></thead>
+            <tbody>${habitRows}</tbody>
+          </table>
+        </div>
+      </section>
+    `;
+  }
+
+  /* -------------------- 4. CALENDAR -------------------- */
+  function renderCalendar() {
+    const year = state.calYear;
+    const month = state.calMonth;
+    const filter = state.calFilter || "All";
+    const monthDate = new Date(year, month, 1);
+    const monthLabel = monthDate.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+
+    const firstWeekday = monthDate.getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const prevMonthDays = new Date(year, month, 0).getDate();
+
+    const filteredEvents = filter === "All"
+      ? state.events
+      : state.events.filter((e) => e.category === filter);
+
+    const cells = [];
+    // Leading previous month days
+    for (let i = firstWeekday - 1; i >= 0; i--) {
+      const d = prevMonthDays - i;
+      cells.push(`<div class="cal-day other-month"><div class="cal-day-num"><span>${d}</span></div></div>`);
+    }
+    // Current month days
+    for (let d = 1; d <= daysInMonth; d++) {
+      const iso = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      const isToday = iso === TODAY_ISO;
+      const dayEvents = filteredEvents.filter((e) => e.date === iso);
+      cells.push(`
+        <div class="cal-day ${isToday ? "is-today" : ""}" data-action="add-event-date" data-date="${iso}" title="Click to add event">
+          <div class="cal-day-num"><span>${d}</span></div>
+          ${dayEvents.slice(0, 3).map((ev) => `<div class="cal-event-chip ${tagClass(ev.category)}">${esc(ev.title)}</div>`).join("")}
+          ${dayEvents.length > 3 ? `<div style="font-size:10px;color:var(--ink-muted);">+${dayEvents.length - 3} more</div>` : ""}
+        </div>
+      `);
+    }
+    // Trailing days
+    const rem = (7 - (cells.length % 7)) % 7;
+    for (let i = 1; i <= rem; i++) {
+      cells.push(`<div class="cal-day other-month"><div class="cal-day-num"><span>${i}</span></div></div>`);
+    }
+
+    // Coming Up Next 14 Days
+    const upcoming = filteredEvents
+      .filter((e) => {
+        const diff = daysUntil(e.date);
+        return diff >= 0 && diff <= 14;
+      })
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    const upcomingHtml = upcoming.map((ev) => {
+      const dt = parseISO(ev.date);
+      const diff = daysUntil(ev.date);
+      return `
+        <div class="upcoming-item">
+          <div class="upcoming-date-box">
+            <div class="upcoming-month">${dt.toLocaleDateString("en-US", { month: "short" })}</div>
+            <div class="upcoming-day">${dt.getDate()}</div>
+          </div>
+          <div style="flex:1;min-width:0;">
+            <div style="font-weight:500;font-size:13.5px;">${esc(ev.title)}</div>
+            <div style="display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap;">
+              <span class="pill ${tagClass(ev.category)}" style="font-size:10px;padding:2px 8px;">${esc(ev.category)}</span>
+              <span style="font-family:var(--font-mono);font-size:10.5px;color:var(--ink-muted);">${diff === 0 ? "Today" : `in ${diff}d`}</span>
+            </div>
+          </div>
+          <button class="row-delete" style="opacity:0.45" data-action="delete-event" data-id="${ev.id}" title="Delete event">×</button>
+        </div>
+      `;
+    }).join("") || `<p style="color:var(--ink-muted);margin:0;">No events scheduled in the next 14 days.</p>`;
+
+    const filters = ["All", "Uni HQ", "Gympulse", "Fitness", "Work/Life"];
+
+    return `
+      <div class="page-header">
+        <div>
+          <div class="page-eyebrow">Unified Schedule</div>
+          <h2 class="page-title"><em>Calendar</em></h2>
+          <p class="page-subtitle">Click any day cell to add an event. Color-coded across Uni HQ, Gympulse, Fitness, and Work/Life.</p>
+        </div>
+        <div class="header-actions">
+          <button class="btn btn-primary" data-action="add-event-date" data-date="${TODAY_ISO}">+ New Event</button>
+        </div>
+      </div>
+
+      <div class="split-main-rail" style="grid-template-columns:minmax(0,1.75fr) minmax(270px,1fr);">
+        <section class="card">
+          <div class="cal-toolbar">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <button class="icon-btn" data-action="cal-prev" aria-label="Previous month">‹</button>
+              <span class="cal-month-label">${monthLabel}</span>
+              <button class="icon-btn" data-action="cal-next" aria-label="Next month">›</button>
+              <button class="btn btn-sm" data-action="cal-today">Today</button>
+            </div>
+            <div class="filter-pills">
+              ${filters.map((f) => `<button class="filter-pill ${filter === f ? "active" : ""}" data-action="cal-filter" data-filter="${f}">${f}</button>`).join("")}
+            </div>
+          </div>
+
+          <div class="cal-weekdays">
+            <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
+          </div>
+          <div class="cal-grid">${cells.join("")}</div>
+        </section>
+
+        <aside class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-kicker">Horizon</div>
+              <h3 class="card-title card-title-sm">Coming Up Next 14 Days</h3>
+            </div>
+            <span class="pill pill-mono">${upcoming.length}</span>
+          </div>
+          <div>${upcomingHtml}</div>
+        </aside>
+      </div>
+    `;
+  }
+
+  /* -------------------- 5. UNI HQ (BUTTER YELLOW / BURGUNDY) -------------------- */
+  function renderUni() {
+    const r = 46;
+    const circ = 2 * Math.PI * r;
+
+    const ringsHtml = state.uniAssignments.map((a) => {
+      const offset = circ - (Math.max(0, Math.min(100, a.progress)) / 100) * circ;
+      return `
+        <div class="ring-card">
+          <div class="ring-svg-wrap">
+            <svg class="ring-svg" viewBox="0 0 112 112">
+              <circle class="ring-bg" cx="56" cy="56" r="${r}" />
+              <circle class="ring-fg" cx="56" cy="56" r="${r}" stroke-dasharray="${circ}" stroke-dashoffset="${offset}" />
+            </svg>
+            <div class="ring-center">${a.progress}%</div>
+          </div>
+          <div class="ring-course">${esc(a.course)}</div>
+          <h3 class="ring-title">${esc(a.title)}</h3>
+          <div class="ring-due">${esc(a.due)}</div>
+          <div class="ring-steppers">
+            <button class="btn btn-sm" data-action="step-ring" data-id="${a.id}" data-delta="-10">−10%</button>
+            <button class="btn btn-sm btn-primary" data-action="step-ring" data-id="${a.id}" data-delta="10">+10%</button>
+            <button class="row-delete" style="opacity:0.55" data-action="delete-assignment" data-id="${a.id}" title="Delete">×</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    const advisorDone = state.advisorChecklist.filter((x) => x.done).length;
+
+    return `
+      <div class="page-header">
+        <div>
+          <div class="page-eyebrow">Finance &amp; Management Degree</div>
+          <h2 class="page-title">Uni <em>HQ</em></h2>
+          <p class="page-subtitle">Coursework progress rings, summer course planning, internships, and advisor check-in notes.</p>
+        </div>
+        <div class="header-actions">
+          <button class="btn btn-primary" data-action="add-assignment">+ Add Assignment</button>
+        </div>
+      </div>
+
+      <div class="grid-4" style="margin-bottom:24px;">
+        ${ringsHtml}
+      </div>
+
+      <div class="split-main-rail">
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-kicker">Graduation &amp; Planning</div>
+              <h3 class="card-title">Advisor Checklist</h3>
+            </div>
+            <span class="pill pill-mono">${advisorDone}/${state.advisorChecklist.length} done</span>
+          </div>
+          ${state.advisorChecklist.map((item) => `
+            <div class="check-row ${item.done ? "done" : ""}">
+              <input type="checkbox" class="check-box" ${item.done ? "checked" : ""} data-action="toggle-advisor" data-id="${item.id}" />
+              <div class="check-content"><div class="check-text">${esc(item.text)}</div></div>
+              <button class="row-delete" data-action="delete-advisor" data-id="${item.id}">×</button>
+            </div>
+          `).join("")}
+          <form class="inline-add" data-action="quick-add-advisor">
+            <input class="input" name="text" placeholder="Add advisor topic or graduation check..." required />
+            <button class="btn btn-primary" type="submit">Add</button>
+          </form>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-kicker">Scratchpad</div>
+              <h3 class="card-title card-title-sm">Advisor &amp; Semester Notes</h3>
+            </div>
+          </div>
+          <textarea class="textarea" rows="8" data-action="edit-uni-notes" placeholder="Jot down questions about summer courses, internships, or prerequisites...">${esc(state.uniNotes)}</textarea>
+          <p style="font-size:12px;color:var(--ink-muted);margin:8px 0 0;">Auto-saves to localStorage as you type.</p>
+        </section>
+      </div>
+    `;
+  }
+
+  /* -------------------- 6. PROJECTS HQ -------------------- */
+  function renderProjects() {
+    const filter = state.projectFilter || "All";
+    const items = filter === "All"
+      ? state.projectTasks
+      : state.projectTasks.filter((t) => t.group === filter);
+
+    const doneCount = state.projectTasks.filter((t) => t.status === "Done").length;
+    const pct = state.projectTasks.length ? Math.round((doneCount / state.projectTasks.length) * 100) : 0;
+
+    return `
+      <div class="page-header">
+        <div>
+          <div class="page-eyebrow">Ship &amp; Portfolio</div>
+          <h2 class="page-title">Projects <em>HQ</em></h2>
+          <p class="page-subtitle">Gympulse deployment polish alongside your LinkedIn portfolio artifacts (.ipynb, memo, slides, Agent Skills).</p>
+        </div>
+        <div class="header-actions">
+          <a class="btn" href="../index.html" target="_blank" rel="noopener">Open Gympulse App ↗</a>
+          <button class="btn btn-primary" data-action="add-project-task">+ Add Task</button>
+        </div>
+      </div>
+
+      <div class="card card-compact" style="margin-bottom:20px;display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap;">
+        <div style="flex:1;min-width:220px;">
+          <div class="card-kicker">Overall Completion</div>
+          <div style="display:flex;align-items:center;gap:12px;margin-top:4px;">
+            <div class="progress-track thin" style="flex:1;"><div class="progress-fill" style="width:${pct}%"></div></div>
+            <span class="pill pill-mono">${doneCount}/${state.projectTasks.length} (${pct}%)</span>
+          </div>
+        </div>
+        <div class="filter-pills">
+          ${["All", "Gympulse", "Portfolio"].map((f) => `
+            <button class="filter-pill ${filter === f ? "active" : ""}" data-action="project-filter" data-filter="${f}">${f}</button>
+          `).join("")}
+        </div>
+      </div>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-kicker">Click status pill to cycle: Next → In Progress → Done</div>
+            <h3 class="card-title">Active Backlog</h3>
+          </div>
+        </div>
+        ${items.map((t) => `
+          <div class="list-item">
+            <div style="flex:1;min-width:0;">
+              <div style="font-weight:500;${t.status === "Done" ? "text-decoration:line-through;opacity:0.58;" : ""}">${esc(t.title)}</div>
+              <div style="font-size:12px;color:var(--ink-muted);margin-top:2px;">
+                <span class="pill ${t.group === "Gympulse" ? "tag-gympulse" : "pill-outline"}" style="font-size:10.5px;padding:1px 8px;">${esc(t.group)}</span>
+                &nbsp;${esc(t.meta || "")}
+              </div>
+            </div>
+            <button class="status-btn" data-action="cycle-project-status" data-id="${t.id}" data-status="${esc(t.status)}">${esc(t.status)}</button>
+            <button class="row-delete" data-action="delete-project-task" data-id="${t.id}">×</button>
+          </div>
+        `).join("")}
+      </section>
+    `;
+  }
+
+  /* -------------------- 7. FITNESS HQ -------------------- */
+  function renderFitness() {
+    const mode = state.fitnessMode || "gym";
+    const workouts = window.LIFE_OS_WORKOUTS[mode] || [];
+    const map = mode === "gym" ? state.gymCompleted : state.travelCompleted;
+    const completedCount = workouts.filter((w) => !!map[w.id]).length;
+    const pct = workouts.length ? Math.round((completedCount / workouts.length) * 100) : 0;
+    const hiitDone = getHiitCount();
+
+    const cardsHtml = workouts.map((w) => {
+      const done = !!map[w.id];
+      return `
+        <div class="workout-card ${done ? "completed" : ""}">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
+            <div>
+              <div class="card-kicker">${esc(w.day)} ${w.hasHIIT ? "· + HIIT" : ""}</div>
+              <h3 class="card-title card-title-sm">${esc(w.shortName)}</h3>
+              <div style="font-size:12.5px;color:var(--ink-muted);margin-top:2px;">${esc(w.focus)}</div>
+            </div>
+            <button class="btn btn-sm ${done ? "btn-primary" : ""}" data-action="toggle-workout" data-mode="${mode}" data-id="${w.id}">
+              ${done ? "Done ✓" : "Mark Done"}
+            </button>
+          </div>
+          <ul class="exercise-list">
+            ${w.exercises.map((ex) => `
+              <li><span>${esc(ex.name)}</span><span class="exercise-meta">${esc(ex.meta)}</span></li>
+            `).join("")}
+          </ul>
+        </div>
+      `;
+    }).join("");
+
+    return `
+      <div class="page-header">
+        <div>
+          <div class="page-eyebrow">${mode === "gym" ? "4-Day Upper / Lower Split" : "Travel Mode · 170 lb BW + 30 lb Band"}</div>
+          <h2 class="page-title">Fitness <em>HQ</em></h2>
+          <p class="page-subtitle">Toggle seamlessly between your gym hypertrophy split and your travel resistance-band flow. Syncs with Habits KPIs.</p>
+        </div>
+        <div class="header-actions">
+          <div class="mode-toggle" role="group" aria-label="Training mode">
+            <button class="${mode === "gym" ? "active" : ""}" data-action="set-fitness-mode" data-mode="gym">Gym Split</button>
+            <button class="${mode === "travel" ? "active" : ""}" data-action="set-fitness-mode" data-mode="travel">Travel Mode</button>
+          </div>
+          <a class="btn" href="../index.html" target="_blank" rel="noopener">Launch Gympulse ↗</a>
+        </div>
+      </div>
+
+      <section class="card card-compact" style="margin-bottom:20px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px;">
+          <span class="card-kicker" style="margin:0;">Weekly Split Consistency (${mode === "gym" ? "Gym" : "Travel"})</span>
+          <span class="pill pill-mono">${completedCount}/${workouts.length} sessions · ${pct}%</span>
+        </div>
+        <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+      </section>
+
+      <div class="grid-2" style="margin-bottom:22px;">
+        ${cardsHtml}
+      </div>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-kicker">Conditioning · 3× / Week</div>
+            <h3 class="card-title card-title-sm">HIIT Walk / Sprint Log</h3>
+          </div>
+          <span class="pill pill-accent">${hiitDone}/3 completed</span>
+        </div>
+        <div class="hiit-slots">
+          ${state.hiitSessions.map((s) => `
+            <button class="hiit-slot ${s.done ? "done" : ""}" data-action="toggle-hiit" data-id="${s.id}">
+              <div style="display:flex;align-items:center;justify-content:space-between;width:100%;">
+                <strong style="font-size:14px;">${esc(s.label)}</strong>
+                <span style="font-family:var(--font-mono);font-size:12px;color:var(--accent);">${s.done ? "✓" : "○"}</span>
+              </div>
+              <span style="font-size:12px;color:var(--ink-muted);">${esc(s.detail)}</span>
+            </button>
+          `).join("")}
+        </div>
+      </section>
+    `;
+  }
+
+  /* -------------------- 8. TRAVEL & LIFE HQ -------------------- */
+  function renderTravel() {
+    const trip = state.trip;
+    const packed = state.packingList.filter((p) => p.done).length;
+    const packPct = state.packingList.length ? Math.round((packed / state.packingList.length) * 100) : 0;
+
+    const groupedPack = {};
+    state.packingList.forEach((p) => {
+      if (!groupedPack[p.category]) groupedPack[p.category] = [];
+      groupedPack[p.category].push(p);
+    });
+
+    const packHtml = Object.entries(groupedPack).map(([cat, list]) => `
+      <div class="capsule-group-title">${esc(cat)}</div>
+      ${list.map((p) => `
+        <div class="check-row ${p.done ? "done" : ""}">
+          <input type="checkbox" class="check-box" ${p.done ? "checked" : ""} data-action="toggle-pack" data-id="${p.id}" />
+          <div class="check-content"><div class="check-text">${esc(p.text)}</div></div>
+          <button class="row-delete" data-action="delete-pack" data-id="${p.id}">×</button>
+        </div>
+      `).join("")}
+    `).join("");
+
+    return `
+      <div class="page-header">
+        <div>
+          <div class="page-eyebrow">Logistics &amp; Balance</div>
+          <h2 class="page-title">Travel &amp; <em>Life HQ</em></h2>
+          <p class="page-subtitle">Flights, capsule wardrobe packing checklist, ChargerRec shifts, and care reminders for Panther &amp; Junior.</p>
+        </div>
+        <div class="header-actions">
+          <button class="btn" data-action="add-shift">+ Add Shift</button>
+          <button class="btn btn-primary" data-action="add-pack">+ Packing Item</button>
+        </div>
+      </div>
+
+      <div class="split-main-rail">
+        <div class="stack">
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Upcoming Trip</div>
+                <h3 class="card-title">${esc(trip.name)}</h3>
+                <div style="font-size:12.5px;color:var(--ink-muted);margin-top:2px;">${esc(trip.dates)}</div>
+              </div>
+              <button class="btn btn-sm" data-action="edit-trip">Edit Trip</button>
+            </div>
+            <div class="stack-sm">
+              <div class="flight-route">
+                <div>
+                  <div class="flight-code">${esc(trip.outbound.from)}</div>
+                  <div class="flight-city">${esc(trip.outbound.fromCity)}</div>
+                </div>
+                <div class="flight-line">OUTBOUND</div>
+                <div style="text-align:right;">
+                  <div class="flight-code">${esc(trip.outbound.to)}</div>
+                  <div class="flight-city">${esc(trip.outbound.toCity)}</div>
+                </div>
+              </div>
+              <div style="font-size:12.5px;color:var(--ink-muted);padding:0 4px 8px;">${esc(trip.outbound.info)}</div>
+
+              <div class="flight-route">
+                <div>
+                  <div class="flight-code">${esc(trip.inbound.from)}</div>
+                  <div class="flight-city">${esc(trip.inbound.fromCity)}</div>
+                </div>
+                <div class="flight-line">RETURN</div>
+                <div style="text-align:right;">
+                  <div class="flight-code">${esc(trip.inbound.to)}</div>
+                  <div class="flight-city">${esc(trip.inbound.toCity)}</div>
+                </div>
+              </div>
+              <div style="font-size:12.5px;color:var(--ink-muted);padding:0 4px;">${esc(trip.inbound.info)}</div>
+            </div>
+            <div style="margin-top:14px;padding:12px 14px;border-radius:12px;background:var(--surface-2);font-size:13px;color:var(--ink-muted);border:1px solid var(--border);">
+              ${esc(trip.notes)}
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Work Schedule</div>
+                <h3 class="card-title card-title-sm">ChargerRec Event Support</h3>
+              </div>
+              <span class="pill pill-mono">${state.shifts.length} shifts</span>
+            </div>
+            ${state.shifts.map((s) => `
+              <div class="shift-row">
+                <div>
+                  <div style="font-weight:600;font-size:13.5px;">${esc(s.date)} · ${esc(s.time)}</div>
+                  <div style="font-size:12px;color:var(--ink-muted);">${esc(s.role)} — ${esc(s.location)}</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <button class="status-btn" data-action="cycle-shift-status" data-id="${s.id}"
+                    style="${s.status === "Confirmed" ? "background:rgba(62,107,72,0.16);color:var(--success);border-color:transparent;" : s.status === "Swap Needed" ? "background:rgba(166,52,42,0.16);color:var(--danger);border-color:transparent;" : ""}">
+                    ${esc(s.status)}
+                  </button>
+                  <button class="row-delete" style="opacity:0.45" data-action="delete-shift" data-id="${s.id}">×</button>
+                </div>
+              </div>
+            `).join("")}
+          </section>
+        </div>
+
+        <aside class="stack">
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Carry-On Checklist</div>
+                <h3 class="card-title card-title-sm">Capsule Wardrobe</h3>
+              </div>
+              <span class="pill pill-mono">${packed}/${state.packingList.length}</span>
+            </div>
+            <div class="progress-track thin" style="margin-bottom:14px;">
+              <div class="progress-fill" style="width:${packPct}%"></div>
+            </div>
+            ${packHtml}
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <div class="card-kicker">Home Care</div>
+                <h3 class="card-title card-title-sm">Panther &amp; Junior</h3>
+              </div>
+            </div>
+            ${state.petCare.map((pt) => `
+              <div class="check-row ${pt.done ? "done" : ""}">
+                <input type="checkbox" class="check-box" ${pt.done ? "checked" : ""} data-action="toggle-pet" data-id="${pt.id}" />
+                <div class="check-content"><div class="check-text">${esc(pt.text)}</div></div>
+              </div>
+            `).join("")}
+          </section>
+        </aside>
+      </div>
+    `;
+  }
+
+  /* ==========================================================================
+     EVENT DELEGATION
+     ========================================================================== */
+  const viewContainer = document.getElementById("viewContainer");
+
+  viewContainer.addEventListener("input", (e) => {
+    const el = e.target;
+    const action = el.dataset.action;
+
+    if (action === "quest-slide") {
+      const q = state.quests.find((x) => x.id === el.dataset.id);
+      if (q) {
+        q.progress = Number(el.value);
+        saveState();
+        const card = el.closest(".quest-card");
+        card.querySelector(".quest-pct").textContent = `${q.progress}%`;
+        card.querySelector(".progress-fill").style.width = `${q.progress}%`;
+      }
+    } else if (action === "slide-sleep") {
+      const idx = Number(el.dataset.idx);
+      const val = Number(el.value);
+      state.sleepHours[idx] = val;
+      saveState();
+      // Surgical DOM update so dragging the range slider stays smooth
+      const col = viewContainer.querySelector(`.sleep-bar-col[data-idx="${idx}"]`);
+      if (col) {
+        const pct = Math.max(4, Math.min(100, (val / 10) * 100));
+        const fill = col.querySelector(".sleep-bar-fill");
+        fill.style.height = `${pct}%`;
+        fill.classList.toggle("low", val < 7);
+        col.querySelector(".sleep-bar-val").textContent = `${val.toFixed(1)}h`;
+      }
+      const editorVal = el.nextElementSibling;
+      if (editorVal) editorVal.textContent = `${val.toFixed(1)}h`;
+      const avgEl = viewContainer.querySelector(".kpi-card .kpi-value");
+      if (avgEl) avgEl.innerHTML = `${getAvgSleep()}<span>h</span>`;
+      const pill = el.closest("section")?.querySelector(".card-header .pill");
+      if (pill) pill.textContent = `${state.daysLabels[idx]}: ${val.toFixed(1)}h`;
+    } else if (action === "edit-uni-notes") {
+      state.uniNotes = el.value;
+      saveState();
+    }
+  });
+
+  viewContainer.addEventListener("submit", (e) => {
+    const form = e.target;
+    if (form.dataset.action === "quick-add-advisor") {
+      e.preventDefault();
+      const text = form.text.value.trim();
+      if (!text) return;
+      state.advisorChecklist.push({ id: uid("ad"), text, done: false });
+      saveState();
+      render();
+      showToast("Added to advisor checklist");
+    }
+  });
+
+  viewContainer.addEventListener("click", (e) => {
+    const target = e.target.closest("[data-action]");
+    if (!target) return;
+    const action = target.dataset.action;
+
+    switch (action) {
+      case "goto-tab":
+        setTab(target.dataset.tab);
+        break;
+
+      /* Overview */
+      case "toggle-first-move":
+        state.firstMove.done = !state.firstMove.done;
+        saveState();
+        render();
+        break;
+
+      case "edit-first-move":
+        openModal(
+          "Edit First Move",
+          `<form>
+            <div class="form-field"><label class="form-label">Highest-leverage task</label><input class="input" name="text" value="${esc(state.firstMove.text)}" required /></div>
+            <div class="form-field"><label class="form-label">Context / Time</label><input class="input" name="context" value="${esc(state.firstMove.context)}" /></div>
+            <div class="modal-actions"><button class="btn btn-primary" type="submit">Save</button></div>
+          </form>`,
+          (fd) => {
+            state.firstMove.text = fd.get("text").trim();
+            state.firstMove.context = fd.get("context").trim();
+            state.firstMove.done = false;
+            saveState();
+            render();
+          }
+        );
+        break;
+
+      case "add-due":
+        openModal(
+          "Add Countdown",
+          `<form>
+            <div class="form-field"><label class="form-label">Title</label><input class="input" name="title" placeholder="e.g., Internship application deadline" required /></div>
+            <div class="form-field"><label class="form-label">Date</label><input class="input" type="date" name="date" value="${TODAY_ISO}" required /></div>
+            <div class="form-field"><label class="form-label">Tag</label>
+              <select class="select" name="tag"><option>Uni HQ</option><option>Gympulse</option><option>Fitness</option><option>Work/Life</option></select>
+            </div>
+            <div class="modal-actions"><button class="btn btn-primary" type="submit">Add</button></div>
+          </form>`,
+          (fd) => {
+            state.dueSoon.push({ id: uid("d"), title: fd.get("title").trim(), date: fd.get("date"), tag: fd.get("tag") });
+            saveState();
+            render();
+          }
+        );
+        break;
+
+      case "delete-due":
+        state.dueSoon = state.dueSoon.filter((d) => d.id !== target.dataset.id);
+        saveState();
+        render();
+        break;
+
+      /* Today */
+      case "toggle-top3": {
+        const item = state.todayTop3.find((x) => x.id === target.dataset.id);
+        if (item) { item.done = !item.done; saveState(); render(); }
+        break;
+      }
+
+      case "edit-top3":
+        openModal(
+          "Edit Today's 3",
+          `<form>
+            ${state.todayTop3.map((item, i) => `
+              <div class="form-field">
+                <label class="form-label">${i === 0 ? "★ Frog (Most Important)" : `Priority 0${i + 1}`}</label>
+                <input class="input" name="t${i}" value="${esc(item.text)}" required />
+              </div>
+            `).join("")}
+            <div class="modal-actions"><button class="btn btn-primary" type="submit">Save Top 3</button></div>
+          </form>`,
+          (fd) => {
+            state.todayTop3.forEach((item, i) => {
+              item.text = fd.get(`t${i}`).trim();
+            });
+            saveState();
+            render();
+          }
+        );
+        break;
+
+      case "toggle-step": {
+        const s = state.questSteps.find((x) => x.id === target.dataset.id);
+        if (s) { s.done = !s.done; saveState(); render(); }
+        break;
+      }
+      case "delete-step":
+        state.questSteps = state.questSteps.filter((x) => x.id !== target.dataset.id);
+        saveState();
+        render();
+        break;
+      case "add-quest-step":
+        openModal(
+          "Add Quest Step",
+          `<form>
+            <div class="form-field"><label class="form-label">Quest</label>
+              <select class="select" name="quest">
+                ${state.quests.map((q) => `<option>${esc(q.title)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="form-field"><label class="form-label">Small Step (5–25 min)</label><input class="input" name="text" required /></div>
+            <div class="form-field"><label class="form-label">Duration</label><input class="input" name="duration" value="15 min" /></div>
+            <div class="modal-actions"><button class="btn btn-primary" type="submit">Add Step</button></div>
+          </form>`,
+          (fd) => {
+            state.questSteps.push({ id: uid("qs"), quest: fd.get("quest"), text: fd.get("text").trim(), duration: fd.get("duration").trim() || "15 min", done: false });
+            saveState();
+            render();
+          }
+        );
+        break;
+
+      case "toggle-needs": {
+        const n = state.needsYou.find((x) => x.id === target.dataset.id);
+        if (n) { n.done = !n.done; saveState(); render(); }
+        break;
+      }
+      case "delete-needs":
+        state.needsYou = state.needsYou.filter((x) => x.id !== target.dataset.id);
+        saveState();
+        render();
+        break;
+      case "add-needs":
+        openModal(
+          "Add Urgent Item",
+          `<form>
+            <div class="form-field"><label class="form-label">What needs you?</label><input class="input" name="text" required /></div>
+            <div class="form-field"><label class="form-label">Tag</label><input class="input" name="tag" value="Reminder" /></div>
+            <div class="modal-actions"><button class="btn btn-primary" type="submit">Add</button></div>
+          </form>`,
+          (fd) => {
+            state.needsYou.push({ id: uid("n"), text: fd.get("text").trim(), tag: fd.get("tag").trim() || "Urgent", done: false });
+            saveState();
+            render();
+          }
+        );
+        break;
+
+      case "toggle-admin": {
+        const arr = target.dataset.period === "morning" ? state.adminMorning : state.adminNight;
+        const item = arr.find((x) => x.id === target.dataset.id);
+        if (item) { item.done = !item.done; saveState(); render(); }
+        break;
+      }
+      case "reset-admin":
+        state.adminMorning.forEach((x) => (x.done = false));
+        state.adminNight.forEach((x) => (x.done = false));
+        saveState();
+        render();
+        showToast("Daily checklists reset");
+        break;
+
+      /* Habits & Wellbeing */
+      case "select-sleep-day":
+        state.selectedSleepDay = Number(target.dataset.idx);
+        saveState();
+        render();
+        break;
+
+      case "cycle-rating": {
+        const idx = Number(target.dataset.idx);
+        const arr = target.dataset.type === "mood" ? state.moodRatings : state.energyRatings;
+        arr[idx] = arr[idx] >= 5 ? 1 : arr[idx] + 1;
+        saveState();
+        render();
+        break;
+      }
+
+      case "toggle-habit": {
+        const h = state.habits.find((x) => x.id === target.dataset.id);
+        if (h) {
+          const idx = Number(target.dataset.idx);
+          h.days[idx] = !h.days[idx];
+          saveState();
+          render();
+        }
+        break;
+      }
+      case "delete-habit":
+        state.habits = state.habits.filter((x) => x.id !== target.dataset.id);
+        saveState();
+        render();
+        break;
+      case "add-habit":
+        openModal(
+          "Add Daily Habit",
+          `<form>
+            <div class="form-field"><label class="form-label">Habit Name</label><input class="input" name="name" placeholder="e.g., Read 15 pages" required /></div>
+            <div class="modal-actions"><button class="btn btn-primary" type="submit">Add Habit</button></div>
+          </form>`,
+          (fd) => {
+            state.habits.push({ id: uid("h"), name: fd.get("name").trim(), days: [false, false, false, false, false, false, false] });
+            saveState();
+            render();
+          }
+        );
+        break;
+
+      /* Calendar */
+      case "cal-prev":
+        state.calMonth -= 1;
+        if (state.calMonth < 0) { state.calMonth = 11; state.calYear -= 1; }
+        saveState();
+        render();
+        break;
+      case "cal-next":
+        state.calMonth += 1;
+        if (state.calMonth > 11) { state.calMonth = 0; state.calYear += 1; }
+        saveState();
+        render();
+        break;
+      case "cal-today": {
+        const td = parseISO(TODAY_ISO);
+        state.calYear = td.getFullYear();
+        state.calMonth = td.getMonth();
+        saveState();
+        render();
+        break;
+      }
+      case "cal-filter":
+        state.calFilter = target.dataset.filter;
+        saveState();
+        render();
+        break;
+      case "add-event-date":
+        if (e.target.closest(".row-delete")) break;
+        openModal(
+          "Add Calendar Event",
+          `<form>
+            <div class="form-field"><label class="form-label">Event Title</label><input class="input" name="title" placeholder="e.g., Upper A Session" required /></div>
+            <div class="form-field"><label class="form-label">Date</label><input class="input" type="date" name="date" value="${target.dataset.date || TODAY_ISO}" required /></div>
+            <div class="form-field"><label class="form-label">Category</label>
+              <select class="select" name="category"><option>Uni HQ</option><option>Gympulse</option><option>Fitness</option><option>Work/Life</option></select>
+            </div>
+            <div class="modal-actions"><button class="btn btn-primary" type="submit">Add Event</button></div>
+          </form>`,
+          (fd) => {
+            state.events.push({ id: uid("ev"), title: fd.get("title").trim(), date: fd.get("date"), category: fd.get("category") });
+            saveState();
+            render();
+            showToast("Event added");
+          }
+        );
+        break;
+      case "delete-event":
+        state.events = state.events.filter((ev) => ev.id !== target.dataset.id);
+        saveState();
+        render();
+        break;
+
+      /* Uni HQ */
+      case "step-ring": {
+        const a = state.uniAssignments.find((x) => x.id === target.dataset.id);
+        if (a) {
+          a.progress = Math.max(0, Math.min(100, a.progress + Number(target.dataset.delta)));
+          saveState();
+          render();
+        }
+        break;
+      }
+      case "delete-assignment":
+        state.uniAssignments = state.uniAssignments.filter((x) => x.id !== target.dataset.id);
+        saveState();
+        render();
+        break;
+      case "add-assignment":
+        openModal(
+          "Add Coursework Card",
+          `<form>
+            <div class="form-field"><label class="form-label">Course</label><input class="input" name="course" placeholder="e.g., Corporate Finance" required /></div>
+            <div class="form-field"><label class="form-label">Assignment Title</label><input class="input" name="title" placeholder="e.g., Literature Review" required /></div>
+            <div class="form-field"><label class="form-label">Due Label</label><input class="input" name="due" placeholder="e.g., Due Feb 10" /></div>
+            <div class="form-field"><label class="form-label">Initial Progress (%)</label><input class="input" type="number" name="progress" min="0" max="100" value="10" /></div>
+            <div class="modal-actions"><button class="btn btn-primary" type="submit">Add Card</button></div>
+          </form>`,
+          (fd) => {
+            state.uniAssignments.push({
+              id: uid("u"),
+              course: fd.get("course").trim(),
+              title: fd.get("title").trim(),
+              due: fd.get("due").trim() || "Upcoming",
+              progress: Math.max(0, Math.min(100, Number(fd.get("progress") || 0)))
+            });
+            saveState();
+            render();
+          }
+        );
+        break;
+      case "toggle-advisor": {
+        const item = state.advisorChecklist.find((x) => x.id === target.dataset.id);
+        if (item) { item.done = !item.done; saveState(); render(); }
+        break;
+      }
+      case "delete-advisor":
+        state.advisorChecklist = state.advisorChecklist.filter((x) => x.id !== target.dataset.id);
+        saveState();
+        render();
+        break;
+
+      /* Projects HQ */
+      case "project-filter":
+        state.projectFilter = target.dataset.filter;
+        saveState();
+        render();
+        break;
+      case "cycle-project-status": {
+        const order = ["Next", "In Progress", "Done"];
+        const task = state.projectTasks.find((x) => x.id === target.dataset.id);
+        if (task) {
+          task.status = order[(order.indexOf(task.status) + 1) % order.length];
+          saveState();
+          render();
+        }
+        break;
+      }
+      case "delete-project-task":
+        state.projectTasks = state.projectTasks.filter((x) => x.id !== target.dataset.id);
+        saveState();
+        render();
+        break;
+      case "add-project-task":
+        openModal(
+          "Add Project Task",
+          `<form>
+            <div class="form-field"><label class="form-label">Track</label>
+              <select class="select" name="group"><option>Gympulse</option><option>Portfolio</option></select>
+            </div>
+            <div class="form-field"><label class="form-label">Task</label><input class="input" name="title" required /></div>
+            <div class="form-field"><label class="form-label">Label</label><input class="input" name="meta" placeholder="e.g., LinkedIn Portfolio" /></div>
+            <div class="modal-actions"><button class="btn btn-primary" type="submit">Add</button></div>
+          </form>`,
+          (fd) => {
+            state.projectTasks.push({ id: uid("p"), group: fd.get("group"), title: fd.get("title").trim(), meta: fd.get("meta").trim(), status: "Next" });
+            saveState();
+            render();
+          }
+        );
+        break;
+
+      /* Fitness HQ */
+      case "set-fitness-mode":
+        state.fitnessMode = target.dataset.mode;
+        saveState();
+        render();
+        break;
+      case "toggle-workout": {
+        const map = target.dataset.mode === "gym" ? state.gymCompleted : state.travelCompleted;
+        map[target.dataset.id] = !map[target.dataset.id];
+        saveState();
+        render();
+        break;
+      }
+      case "toggle-hiit": {
+        const s = state.hiitSessions.find((x) => x.id === target.dataset.id);
+        if (s) { s.done = !s.done; saveState(); render(); }
+        break;
+      }
+
+      /* Travel & Life HQ */
+      case "edit-trip":
+        openModal(
+          "Edit Trip Details",
+          `<form>
+            <div class="form-field"><label class="form-label">Trip Name</label><input class="input" name="name" value="${esc(state.trip.name)}" required /></div>
+            <div class="form-field"><label class="form-label">Dates</label><input class="input" name="dates" value="${esc(state.trip.dates)}" required /></div>
+            <div class="form-field"><label class="form-label">Outbound Flight & Layover</label><input class="input" name="outInfo" value="${esc(state.trip.outbound.info)}" /></div>
+            <div class="form-field"><label class="form-label">Return Flight</label><input class="input" name="inInfo" value="${esc(state.trip.inbound.info)}" /></div>
+            <div class="form-field"><label class="form-label">Notes</label><textarea class="textarea" name="notes" rows="3">${esc(state.trip.notes)}</textarea></div>
+            <div class="modal-actions"><button class="btn btn-primary" type="submit">Save Trip</button></div>
+          </form>`,
+          (fd) => {
+            state.trip.name = fd.get("name").trim();
+            state.trip.dates = fd.get("dates").trim();
+            state.trip.outbound.info = fd.get("outInfo").trim();
+            state.trip.inbound.info = fd.get("inInfo").trim();
+            state.trip.notes = fd.get("notes").trim();
+            saveState();
+            render();
+          }
+        );
+        break;
+      case "toggle-pack": {
+        const p = state.packingList.find((x) => x.id === target.dataset.id);
+        if (p) { p.done = !p.done; saveState(); render(); }
+        break;
+      }
+      case "delete-pack":
+        state.packingList = state.packingList.filter((x) => x.id !== target.dataset.id);
+        saveState();
+        render();
+        break;
+      case "add-pack":
+        openModal(
+          "Add Packing Item",
+          `<form>
+            <div class="form-field"><label class="form-label">Category</label>
+              <select class="select" name="category"><option>Tops</option><option>Bottoms</option><option>Outerwear & Shoes</option><option>Workout Gear</option><option>Tech & Essentials</option></select>
+            </div>
+            <div class="form-field"><label class="form-label">Item</label><input class="input" name="text" required /></div>
+            <div class="modal-actions"><button class="btn btn-primary" type="submit">Add Item</button></div>
+          </form>`,
+          (fd) => {
+            state.packingList.push({ id: uid("pk"), category: fd.get("category"), text: fd.get("text").trim(), done: false });
+            saveState();
+            render();
+          }
+        );
+        break;
+      case "cycle-shift-status": {
+        const order = ["Confirmed", "Swap Needed", "Pending"];
+        const sh = state.shifts.find((x) => x.id === target.dataset.id);
+        if (sh) {
+          sh.status = order[(order.indexOf(sh.status) + 1) % order.length];
+          saveState();
+          render();
+        }
+        break;
+      }
+      case "delete-shift":
+        state.shifts = state.shifts.filter((x) => x.id !== target.dataset.id);
+        saveState();
+        render();
+        break;
+      case "add-shift":
+        openModal(
+          "Add ChargerRec Shift",
+          `<form>
+            <div class="form-field"><label class="form-label">Date</label><input class="input" name="date" placeholder="e.g., Jan 12" required /></div>
+            <div class="form-field"><label class="form-label">Time</label><input class="input" name="time" placeholder="e.g., 5:00 PM – 9:00 PM" required /></div>
+            <div class="form-field"><label class="form-label">Location</label><input class="input" name="location" value="Recreation Center" /></div>
+            <div class="modal-actions"><button class="btn btn-primary" type="submit">Add Shift</button></div>
+          </form>`,
+          (fd) => {
+            state.shifts.push({ id: uid("sh"), date: fd.get("date").trim(), time: fd.get("time").trim(), role: "ChargerRec Event Support", location: fd.get("location").trim(), status: "Pending" });
+            saveState();
+            render();
+          }
+        );
+        break;
+      case "toggle-pet": {
+        const pt = state.petCare.find((x) => x.id === target.dataset.id);
+        if (pt) { pt.done = !pt.done; saveState(); render(); }
+        break;
+      }
+    }
+  });
+
+  // Boot
+  setTab(state.activeTab || "overview");
+})();
