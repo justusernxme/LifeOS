@@ -150,19 +150,23 @@
   const modalBody = document.getElementById("modalBody");
   let currentModalSubmit = null;
 
-  function openModal(title, html, onSubmit) {
+  function openModal(title, html, onSubmit, opts = {}) {
     modalTitle.textContent = title;
     modalBody.innerHTML = html;
     currentModalSubmit = onSubmit;
+    const card = modalOverlay.querySelector(".modal-card");
+    if (card) card.classList.toggle("wide", !!opts.wide);
     modalOverlay.hidden = false;
     const firstInput = modalBody.querySelector("input, select, textarea");
-    if (firstInput) setTimeout(() => firstInput.focus(), 40);
+    if (firstInput && opts.autoFocus !== false) setTimeout(() => firstInput.focus(), 40);
   }
 
   function closeModal() {
     modalOverlay.hidden = true;
     modalBody.innerHTML = "";
     currentModalSubmit = null;
+    const card = modalOverlay.querySelector(".modal-card");
+    if (card) card.classList.remove("wide");
   }
 
   document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
@@ -171,11 +175,271 @@
   });
   modalBody.addEventListener("submit", (e) => {
     e.preventDefault();
+    let result;
     if (typeof currentModalSubmit === "function") {
       const fd = new FormData(e.target);
-      currentModalSubmit(fd);
+      result = currentModalSubmit(fd, e.target);
     }
-    closeModal();
+    if (result !== false) closeModal();
+  });
+
+  const CUSTOM_CSS_VARS = [
+    "--bg", "--bg-subtle", "--surface", "--surface-2",
+    "--ink", "--ink-muted", "--border", "--border-strong",
+    "--accent", "--accent-ink", "--accent-soft",
+    "--sidebar-bg", "--sidebar-active-bg", "--sidebar-active-ink",
+    "--ring-track", "--first-move-bg", "--first-move-ink",
+    "--first-move-muted", "--first-move-border", "color-scheme"
+  ];
+
+  let themeScope = "tab"; // "tab" | "all"
+
+  function hexToRgb(hex) {
+    const clean = String(hex || "#000000").replace("#", "").trim();
+    const full = clean.length === 3
+      ? clean.split("").map((c) => c + c).join("")
+      : clean.padEnd(6, "0").slice(0, 6);
+    const num = parseInt(full, 16);
+    return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
+  }
+
+  function rgbToHex(r, g, b) {
+    const to = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
+    return `#${to(r)}${to(g)}${to(b)}`;
+  }
+
+  function mixHex(a, b, t) {
+    const ca = hexToRgb(a);
+    const cb = hexToRgb(b);
+    return rgbToHex(
+      ca.r + (cb.r - ca.r) * t,
+      ca.g + (cb.g - ca.g) * t,
+      ca.b + (cb.b - ca.b) * t
+    );
+  }
+
+  function rgbaStr(hex, alpha) {
+    const { r, g, b } = hexToRgb(hex);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function luminance(hex) {
+    const { r, g, b } = hexToRgb(hex);
+    const lin = (c) => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  }
+
+  function contrastInk(bgHex) {
+    return luminance(bgHex) > 0.42 ? "#181412" : "#faf7f2";
+  }
+
+  function getActivePalette(tab = state.activeTab) {
+    const custom = state.customThemes && state.customThemes[tab];
+    const def = (window.LIFE_OS_DEFAULT_PALETTES && window.LIFE_OS_DEFAULT_PALETTES[tab]) || {
+      bg: "#f5efe4", surface: "#fcf9f3", sidebarBg: "#eee5d6", ink: "#241913", accent: "#8c5633"
+    };
+    return Object.assign({}, def, custom || {});
+  }
+
+  function applyTheme(tab = state.activeTab) {
+    const body = document.body;
+    body.dataset.theme = TAB_THEMES[tab] || "overview";
+
+    const custom = state.customThemes && state.customThemes[tab];
+    if (!custom) {
+      CUSTOM_CSS_VARS.forEach((v) => body.style.removeProperty(v));
+    } else {
+      const p = getActivePalette(tab);
+      const isDark = luminance(p.bg) < 0.35;
+      const surface2 = mixHex(p.surface, p.ink, isDark ? 0.09 : 0.055);
+      const bgSubtle = mixHex(p.bg, p.ink, isDark ? 0.07 : 0.045);
+      const inkMuted = mixHex(p.ink, p.bg, 0.38);
+      const accentInk = contrastInk(p.accent);
+      const firstMoveBg = isDark ? surface2 : p.ink;
+      const firstMoveInk = isDark ? p.ink : p.surface;
+
+      body.style.setProperty("color-scheme", isDark ? "dark" : "only light");
+      body.style.setProperty("--bg", p.bg);
+      body.style.setProperty("--bg-subtle", bgSubtle);
+      body.style.setProperty("--surface", p.surface);
+      body.style.setProperty("--surface-2", surface2);
+      body.style.setProperty("--ink", p.ink);
+      body.style.setProperty("--ink-muted", inkMuted);
+      body.style.setProperty("--border", rgbaStr(p.ink, isDark ? 0.13 : 0.12));
+      body.style.setProperty("--border-strong", rgbaStr(p.ink, isDark ? 0.25 : 0.24));
+      body.style.setProperty("--accent", p.accent);
+      body.style.setProperty("--accent-ink", accentInk);
+      body.style.setProperty("--accent-soft", rgbaStr(p.accent, isDark ? 0.18 : 0.12));
+      body.style.setProperty("--sidebar-bg", p.sidebarBg);
+      body.style.setProperty("--sidebar-active-bg", p.accent);
+      body.style.setProperty("--sidebar-active-ink", accentInk);
+      body.style.setProperty("--ring-track", rgbaStr(p.ink, isDark ? 0.16 : 0.13));
+      body.style.setProperty("--first-move-bg", firstMoveBg);
+      body.style.setProperty("--first-move-ink", firstMoveInk);
+      body.style.setProperty("--first-move-muted", rgbaStr(firstMoveInk, 0.72));
+      body.style.setProperty("--first-move-border", rgbaStr(firstMoveInk, 0.28));
+    }
+
+    updateThemeSwatches();
+  }
+
+  function updateThemeSwatches() {
+    const el = document.getElementById("themeTriggerSwatches");
+    if (!el) return;
+    const p = getActivePalette(state.activeTab);
+    el.innerHTML = `<i style="background:${p.bg}"></i><i style="background:${p.ink}"></i><i style="background:${p.accent}"></i>`;
+  }
+
+  function paletteMatches(a, b) {
+    const keys = ["bg", "surface", "sidebarBg", "ink", "accent"];
+    return keys.every((k) => String(a[k] || "").toLowerCase() === String(b[k] || "").toLowerCase());
+  }
+
+  function renderThemeDrawer() {
+    const body = document.getElementById("themeDrawerBody");
+    if (!body) return;
+    const tab = state.activeTab;
+    const tabLabel = (window.LIFE_OS_TAB_LABELS && window.LIFE_OS_TAB_LABELS[tab]) || tab;
+    const current = getActivePalette(tab);
+    const presets = window.LIFE_OS_THEME_PRESETS || [];
+
+    const fields = [
+      { key: "bg", label: "Page Background" },
+      { key: "surface", label: "Card Surface" },
+      { key: "sidebarBg", label: "Sidebar Background" },
+      { key: "ink", label: "Text Color" },
+      { key: "accent", label: "Accent & Buttons" }
+    ];
+
+    body.innerHTML = `
+      <div class="theme-tip">
+        Tip: Browser dark-mode extensions (like Dark Reader) can invert light colors into muddy tones. Pause it for this page or pick a dark preset below.
+      </div>
+
+      <div class="scope-toggle" role="group" aria-label="Apply colors to">
+        <button type="button" class="${themeScope === "tab" ? "active" : ""}" data-theme-scope="tab">${esc(tabLabel)}</button>
+        <button type="button" class="${themeScope === "all" ? "active" : ""}" data-theme-scope="all">All Tabs</button>
+      </div>
+
+      <div class="drawer-section-label">Presets</div>
+      <div class="preset-grid">
+        ${presets.map((pr) => `
+          <button type="button" class="preset-card ${paletteMatches(current, pr) ? "active" : ""}" data-theme-preset="${esc(pr.id)}">
+            <div class="preset-swatches">
+              <span style="background:${pr.bg}"></span>
+              <span style="background:${pr.surface}"></span>
+              <span style="background:${pr.ink}"></span>
+              <span style="background:${pr.accent}"></span>
+            </div>
+            <span class="preset-name">${esc(pr.name)}</span>
+          </button>
+        `).join("")}
+      </div>
+
+      <div class="drawer-section-label">Custom Palette</div>
+      <div class="color-picker-list">
+        ${fields.map((f) => `
+          <label class="color-picker-row">
+            <span class="color-picker-label">${f.label}</span>
+            <span class="color-picker-control">
+              <span class="color-hex" data-hex-for="${f.key}">${esc(current[f.key])}</span>
+              <input class="color-input" type="color" value="${esc(current[f.key])}" data-color-key="${f.key}" />
+            </span>
+          </label>
+        `).join("")}
+      </div>
+
+      <div class="drawer-reset-row">
+        <button type="button" class="btn btn-sm" data-theme-action="reset-tab">Reset Tab</button>
+        <button type="button" class="btn btn-sm" data-theme-action="reset-all">Reset All Tabs</button>
+      </div>
+    `;
+  }
+
+  function openThemeDrawer() {
+    renderThemeDrawer();
+    document.getElementById("themeDrawer").hidden = false;
+    document.getElementById("themeBackdrop").hidden = false;
+    document.getElementById("sidebar").classList.remove("open");
+    document.getElementById("sidebarBackdrop").classList.remove("open");
+  }
+
+  function closeThemeDrawer() {
+    document.getElementById("themeDrawer").hidden = true;
+    document.getElementById("themeBackdrop").hidden = true;
+  }
+
+  function savePalette(palette) {
+    if (!state.customThemes) state.customThemes = {};
+    if (themeScope === "all") {
+      Object.keys(TAB_THEMES).forEach((t) => {
+        state.customThemes[t] = Object.assign({}, palette);
+      });
+    } else {
+      state.customThemes[state.activeTab] = Object.assign({}, palette);
+    }
+    saveState();
+    applyTheme(state.activeTab);
+  }
+
+  document.getElementById("btnOpenTheme").addEventListener("click", openThemeDrawer);
+  document.getElementById("mobileThemeBtn")?.addEventListener("click", openThemeDrawer);
+  document.getElementById("themeCloseBtn").addEventListener("click", closeThemeDrawer);
+  document.getElementById("themeBackdrop").addEventListener("click", closeThemeDrawer);
+
+  document.getElementById("themeDrawerBody").addEventListener("click", (e) => {
+    const scopeBtn = e.target.closest("[data-theme-scope]");
+    if (scopeBtn) {
+      themeScope = scopeBtn.dataset.themeScope;
+      renderThemeDrawer();
+      return;
+    }
+
+    const presetBtn = e.target.closest("[data-theme-preset]");
+    if (presetBtn) {
+      const pr = (window.LIFE_OS_THEME_PRESETS || []).find((x) => x.id === presetBtn.dataset.themePreset);
+      if (pr) {
+        savePalette({
+          bg: pr.bg,
+          surface: pr.surface,
+          sidebarBg: pr.sidebarBg,
+          ink: pr.ink,
+          accent: pr.accent
+        });
+        renderThemeDrawer();
+        showToast(themeScope === "all" ? `Applied ${pr.name} to all tabs` : `Applied ${pr.name}`);
+      }
+      return;
+    }
+
+    const actionBtn = e.target.closest("[data-theme-action]");
+    if (actionBtn) {
+      if (!state.customThemes) state.customThemes = {};
+      if (actionBtn.dataset.themeAction === "reset-tab") {
+        delete state.customThemes[state.activeTab];
+        showToast("Tab colors reset");
+      } else {
+        state.customThemes = {};
+        showToast("All tab colors reset");
+      }
+      saveState();
+      applyTheme(state.activeTab);
+      renderThemeDrawer();
+    }
+  });
+
+  document.getElementById("themeDrawerBody").addEventListener("input", (e) => {
+    const input = e.target.closest("[data-color-key]");
+    if (!input) return;
+    const key = input.dataset.colorKey;
+    const next = Object.assign({}, getActivePalette(state.activeTab), { [key]: input.value });
+    savePalette(next);
+    const hexEl = document.querySelector(`[data-hex-for="${key}"]`);
+    if (hexEl) hexEl.textContent = input.value;
+    document.querySelectorAll(".preset-card.active").forEach((c) => c.classList.remove("active"));
   });
 
   /* -------------------- Navigation -------------------- */
@@ -183,7 +447,7 @@
     if (!TAB_THEMES[tab]) tab = "overview";
     state.activeTab = tab;
     saveState();
-    document.body.dataset.theme = TAB_THEMES[tab];
+    applyTheme(tab);
 
     document.querySelectorAll(".nav-pill").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.tab === tab);
@@ -194,6 +458,9 @@
     document.getElementById("sidebarBackdrop").classList.remove("open");
 
     render();
+    if (!document.getElementById("themeDrawer").hidden) {
+      renderThemeDrawer();
+    }
     document.getElementById("mainViewport").scrollTo?.({ top: 0 });
     window.scrollTo({ top: 0 });
   }
@@ -687,7 +954,511 @@
     `;
   }
 
-  /* -------------------- 4. CALENDAR -------------------- */
+  /* -------------------- 4. CALENDAR & EXTERNAL ICAL SYNC -------------------- */
+  let calImportMode = "url"; // "url" | "file" | "paste"
+
+  const CATEGORY_COLORS = {
+    "Uni HQ": "#6d192f",
+    "Gympulse": "#2f5170",
+    "Fitness": "#3f6212",
+    "Work/Life": "#b4532a"
+  };
+
+  function unescapeIcs(val) {
+    return String(val || "")
+      .replace(/\\n/gi, "\n")
+      .replace(/\\,/g, ",")
+      .replace(/\\;/g, ";")
+      .replace(/\\\\/g, "\\");
+  }
+
+  function toLocalISO(date) {
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, "0");
+    const d = String(date.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function formatTimeLabel(date) {
+    return date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  }
+
+  function parseIcsDate(rawVal, params) {
+    const clean = String(rawVal || "").trim();
+    const isAllDay = (params && /VALUE=DATE/i.test(params)) || /^\d{8}$/.test(clean);
+    if (isAllDay) {
+      const y = Number(clean.slice(0, 4));
+      const m = Number(clean.slice(4, 6)) - 1;
+      const d = Number(clean.slice(6, 8));
+      const dt = new Date(y, m, d);
+      return { date: dt, iso: toLocalISO(dt), allDay: true, timeLabel: "" };
+    }
+    const match = clean.match(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z)?$/i);
+    if (!match) return null;
+    const [, ys, ms, ds, hs, mins, ss, z] = match;
+    const dt = z
+      ? new Date(Date.UTC(+ys, +ms - 1, +ds, +hs, +mins, +ss))
+      : new Date(+ys, +ms - 1, +ds, +hs, +mins, +ss);
+    return { date: dt, iso: toLocalISO(dt), allDay: false, timeLabel: formatTimeLabel(dt) };
+  }
+
+  function parseICS(text, feedMeta) {
+    // Unfold RFC 5545 continuation lines
+    const unfolded = String(text || "").replace(/\r?\n[ \t]/g, "");
+    const lines = unfolded.split(/\r?\n/);
+    const rawEvents = [];
+    let current = null;
+
+    for (const line of lines) {
+      if (/^BEGIN:VEVENT$/i.test(line)) {
+        current = {};
+        continue;
+      }
+      if (/^END:VEVENT$/i.test(line)) {
+        if (current && current.dtstart) rawEvents.push(current);
+        current = null;
+        continue;
+      }
+      if (!current) continue;
+      const colonIdx = line.indexOf(":");
+      if (colonIdx === -1) continue;
+      const left = line.slice(0, colonIdx);
+      const val = line.slice(colonIdx + 1);
+      const semiIdx = left.indexOf(";");
+      const key = (semiIdx === -1 ? left : left.slice(0, semiIdx)).toUpperCase();
+      const params = semiIdx === -1 ? "" : left.slice(semiIdx + 1);
+
+      if (key === "UID") current.uid = val.trim();
+      else if (key === "SUMMARY") current.summary = unescapeIcs(val).trim();
+      else if (key === "LOCATION") current.location = unescapeIcs(val).trim();
+      else if (key === "DESCRIPTION") current.description = unescapeIcs(val).trim();
+      else if (key === "RRULE") current.rrule = val.trim();
+      else if (key === "DTSTART") current.dtstart = parseIcsDate(val, params);
+      else if (key === "DTEND") current.dtend = parseIcsDate(val, params);
+    }
+
+    // Expand basic recurring rules within a practical window (-45 days to +180 days from today)
+    const today = parseISO(TODAY_ISO);
+    const winStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 45);
+    const winEnd = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 180);
+
+    const out = [];
+    const seen = new Set();
+
+    function pushEv(ev, dateObj, iso, timeLabel, allDay) {
+      const dedupeKey = `${ev.uid || ev.summary}_${iso}_${timeLabel}`;
+      if (seen.has(dedupeKey)) return;
+      seen.add(dedupeKey);
+      out.push({
+        id: `${feedMeta.id}_${out.length}_${iso}`,
+        uid: ev.uid || "",
+        title: ev.summary || "(No title)",
+        date: iso,
+        timeLabel: allDay ? "All day" : timeLabel,
+        allDay,
+        location: ev.location || "",
+        description: ev.description || "",
+        category: feedMeta.category || "Work/Life",
+        color: feedMeta.color || CATEGORY_COLORS[feedMeta.category] || "#2f5170",
+        feedId: feedMeta.id,
+        feedName: feedMeta.name,
+        external: true
+      });
+    }
+
+    for (const ev of rawEvents) {
+      const start = ev.dtstart;
+      if (!ev.rrule) {
+        if (start.date >= winStart && start.date <= winEnd) {
+          pushEv(ev, start.date, start.iso, start.timeLabel, start.allDay);
+        }
+        continue;
+      }
+
+      const rule = {};
+      ev.rrule.split(";").forEach((part) => {
+        const [k, v] = part.split("=");
+        if (k && v) rule[k.toUpperCase()] = v;
+      });
+      const freq = rule.FREQ;
+      const interval = Math.max(1, parseInt(rule.INTERVAL || "1", 10) || 1);
+      const countLimit = rule.COUNT ? parseInt(rule.COUNT, 10) : 120;
+      let until = winEnd;
+      if (rule.UNTIL) {
+        const parsedUntil = parseIcsDate(rule.UNTIL, "");
+        if (parsedUntil && parsedUntil.date < until) until = parsedUntil.date;
+      }
+
+      if (!["DAILY", "WEEKLY", "MONTHLY"].includes(freq)) {
+        if (start.date >= winStart && start.date <= winEnd) {
+          pushEv(ev, start.date, start.iso, start.timeLabel, start.allDay);
+        }
+        continue;
+      }
+
+      const cursor = new Date(start.date.getTime());
+      let emitted = 0;
+      let guard = 0;
+      while (cursor <= until && emitted < countLimit && guard < 400) {
+        guard++;
+        if (cursor >= winStart && cursor <= winEnd) {
+          pushEv(ev, cursor, toLocalISO(cursor), start.timeLabel, start.allDay);
+        }
+        emitted++;
+        if (freq === "DAILY") cursor.setDate(cursor.getDate() + interval);
+        else if (freq === "WEEKLY") cursor.setDate(cursor.getDate() + 7 * interval);
+        else if (freq === "MONTHLY") cursor.setMonth(cursor.getMonth() + interval);
+      }
+    }
+
+    return out.sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  function normalizeCalendarUrl(rawUrl) {
+    let url = String(rawUrl || "").trim();
+    if (/^webcal:\/\//i.test(url)) url = url.replace(/^webcal:\/\//i, "https://");
+    return url;
+  }
+
+  async function fetchICSFromUrl(rawUrl, useProxy) {
+    const url = normalizeCalendarUrl(rawUrl);
+    if (!/^https?:\/\//i.test(url)) {
+      throw new Error("Please enter a valid https:// or webcal:// .ics URL.");
+    }
+    const targetUrl = useProxy
+      ? `https://corsproxy.io/?url=${encodeURIComponent(url)}`
+      : url;
+    const res = await fetch(targetUrl);
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} while fetching calendar.`);
+    }
+    const text = await res.text();
+    if (!/BEGIN:VCALENDAR/i.test(text)) {
+      throw new Error("URL did not return a valid iCal (.ics) feed.");
+    }
+    return text;
+  }
+
+  async function syncCalendarFeed(feedId) {
+    const feed = (state.externalCalendars || []).find((f) => f.id === feedId);
+    if (!feed || !feed.url) return false;
+    try {
+      const ics = await fetchICSFromUrl(feed.url, feed.useProxy);
+      feed.events = parseICS(ics, feed);
+      feed.lastSynced = new Date().toISOString();
+      feed.lastError = "";
+      saveState();
+      return true;
+    } catch (err) {
+      feed.lastError = err.message || "Could not fetch feed (likely blocked by CORS).";
+      saveState();
+      throw err;
+    }
+  }
+
+  async function syncAllCalendarFeeds() {
+    const urlFeeds = (state.externalCalendars || []).filter((f) => f.url);
+    if (!urlFeeds.length) {
+      showToast("No URL calendars to sync");
+      return;
+    }
+    showToast(`Syncing ${urlFeeds.length} calendar${urlFeeds.length > 1 ? "s" : ""}...`);
+    let ok = 0;
+    let failed = 0;
+    for (const f of urlFeeds) {
+      try {
+        await syncCalendarFeed(f.id);
+        ok++;
+      } catch {
+        failed++;
+      }
+    }
+    render();
+    if (failed === 0) showToast(`Synced ${ok} calendar${ok > 1 ? "s" : ""}`);
+    else showToast(`Synced ${ok}, ${failed} failed (check Manage Calendars)`);
+  }
+
+  function getAllCalendarEvents() {
+    const local = (state.events || []).map((ev) => ({
+      ...ev,
+      external: false,
+      color: CATEGORY_COLORS[ev.category] || "#2f5170"
+    }));
+    const ext = [];
+    (state.externalCalendars || []).forEach((feed) => {
+      if (feed.enabled === false) return;
+      (feed.events || []).forEach((ev) => {
+        ext.push({
+          ...ev,
+          category: feed.category || ev.category,
+          color: feed.color || ev.color,
+          feedName: feed.name,
+          external: true
+        });
+      });
+    });
+    return local.concat(ext);
+  }
+
+  function buildGoogleCalUrl(ev) {
+    const d = ev.date.replace(/-/g, "");
+    const next = parseISO(ev.date);
+    next.setDate(next.getDate() + 1);
+    const dEnd = toLocalISO(next).replace(/-/g, "");
+    const params = new URLSearchParams({
+      action: "TEMPLATE",
+      text: ev.title || "Event",
+      dates: `${d}/${dEnd}`,
+      details: ev.category ? `Added from Life OS (${ev.category})` : "Added from Life OS"
+    });
+    return `https://calendar.google.com/calendar/render?${params.toString()}`;
+  }
+
+  function openEventDetailModal(ev) {
+    if (!ev) return;
+    const isExt = !!ev.external;
+    openModal(
+      ev.title,
+      `<div>
+        <div class="event-detail-row"><span class="event-detail-key">Date</span><span>${formatShortDate(ev.date)} (${ev.date})${ev.timeLabel ? ` · ${esc(ev.timeLabel)}` : ""}</span></div>
+        <div class="event-detail-row"><span class="event-detail-key">Calendar</span><span><span class="feed-chip-dot" style="display:inline-block;margin-right:6px;background:${esc(ev.color || "#2f5170")};"></span>${esc(isExt ? ev.feedName : "My Life OS")}</span></div>
+        <div class="event-detail-row"><span class="event-detail-key">Tag</span><span><span class="pill ${tagClass(ev.category)}" style="font-size:10.5px;">${esc(ev.category)}</span></span></div>
+        ${ev.location ? `<div class="event-detail-row"><span class="event-detail-key">Location</span><span>${esc(ev.location)}</span></div>` : ""}
+        ${ev.description ? `<div class="event-detail-row"><span class="event-detail-key">Details</span><span style="white-space:pre-wrap;color:var(--ink-muted);max-height:160px;overflow:auto;">${esc(ev.description)}</span></div>` : ""}
+        <div class="modal-actions" style="justify-content:space-between;flex-wrap:wrap;">
+          ${isExt
+            ? `<button type="button" class="btn btn-sm" data-ev-action="copy-local" data-ev-id="${esc(ev.id)}">Copy to My Events</button>`
+            : `<button type="button" class="btn btn-sm" style="color:var(--danger);border-color:var(--danger);" data-ev-action="delete-local" data-ev-id="${esc(ev.id)}">Delete</button>`
+          }
+          <div style="display:flex;gap:8px;">
+            <a class="btn btn-sm" href="${buildGoogleCalUrl(ev)}" target="_blank" rel="noopener">Add to Google Cal ↗</a>
+            <button type="button" class="btn btn-sm btn-primary" data-ev-action="close">Done</button>
+          </div>
+        </div>
+      </div>`,
+      null,
+      { autoFocus: false }
+    );
+
+    modalBody.querySelectorAll("[data-ev-action]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const act = btn.dataset.evAction;
+        if (act === "delete-local") {
+          state.events = state.events.filter((x) => x.id !== ev.id);
+          saveState();
+          render();
+          showToast("Event deleted");
+        } else if (act === "copy-local") {
+          state.events.push({ id: uid("ev"), title: ev.title, date: ev.date, category: ev.category });
+          saveState();
+          render();
+          showToast("Copied to My Events");
+        }
+        closeModal();
+      });
+    });
+  }
+
+  function openManageCalendarsModal() {
+    const feeds = state.externalCalendars || [];
+    const listHtml = feeds.length
+      ? `<div class="cal-source-list">
+          ${feeds.map((f) => {
+            const syncText = f.lastError
+              ? `<span style="color:var(--danger);">${esc(f.lastError)}</span>`
+              : `${(f.events || []).length} events${f.lastSynced ? ` · synced ${new Date(f.lastSynced).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""}`;
+            return `
+              <div class="cal-source-item">
+                <input type="checkbox" class="check-box" ${f.enabled !== false ? "checked" : ""} data-feed-toggle="${esc(f.id)}" title="Show/hide calendar" />
+                <span class="feed-chip-dot" style="background:${esc(f.color || "#2f5170")};"></span>
+                <div class="cal-source-info">
+                  <div class="cal-source-name">${esc(f.name)}</div>
+                  <div class="cal-source-meta">${esc(f.category)} · ${f.url ? "URL feed" : "Imported .ics"} · ${syncText}</div>
+                </div>
+                ${f.url ? `<button type="button" class="btn btn-sm" data-feed-sync="${esc(f.id)}">Sync</button>` : ""}
+                <button type="button" class="row-delete" style="opacity:0.65" data-feed-delete="${esc(f.id)}" title="Remove calendar">×</button>
+              </div>
+            `;
+          }).join("")}
+        </div>`
+      : `<p style="font-size:13px;color:var(--ink-muted);margin:0 0 12px;">No external calendars connected yet. Add a Google Calendar, Apple iCloud, Outlook, or Canvas feed below.</p>`;
+
+    const formSection = calImportMode === "url"
+      ? `<form id="addCalUrlForm">
+          <div class="cal-guide">
+            <strong>Google Calendar URL:</strong> Open Google Calendar → Settings (⚙) → select your calendar on the left → <em>Integrate calendar</em> → copy <strong>Secret address in iCal format</strong> (or public <code>.ics</code> URL). Also works with iCloud (<code>webcal://</code>), Outlook, &amp; Canvas LMS feeds.
+          </div>
+          <div class="form-row-2">
+            <div class="form-field"><label class="form-label">Calendar Name</label><input class="input" name="name" placeholder="e.g., Google Calendar" required /></div>
+            <div class="form-field"><label class="form-label">Tag Category</label>
+              <select class="select" name="category"><option>Work/Life</option><option>Uni HQ</option><option>Fitness</option><option>Gympulse</option></select>
+            </div>
+          </div>
+          <div class="form-field"><label class="form-label">iCal / .ics Feed URL</label><input class="input" name="url" placeholder="https://calendar.google.com/calendar/ical/.../basic.ics" required /></div>
+          <div class="form-row-2" style="align-items:center;">
+            <div class="form-field" style="margin-bottom:0;"><label class="form-label">Badge Color</label><input class="color-input" type="color" name="color" value="#2f5170" style="width:100%;height:36px;" /></div>
+            <div class="form-field" style="margin-bottom:0;"></div>
+          </div>
+          <label class="cal-check-inline">
+            <input type="checkbox" class="check-box" name="useProxy" style="width:16px;height:16px;" />
+            <span>Use CORS proxy fallback (<code>corsproxy.io</code>) if direct fetch is blocked. <em>Note:</em> this sends the feed URL through a third-party relay — for private calendars, prefer <strong>Upload .ics</strong>.</span>
+          </label>
+          <div class="modal-actions" style="margin-top:8px;">
+            <button type="submit" class="btn btn-primary" id="calUrlSubmitBtn">Connect &amp; Sync</button>
+          </div>
+        </form>`
+      : calImportMode === "file"
+      ? `<form id="addCalFileForm">
+          <div class="cal-guide">
+            <strong>100% Private (No Proxy):</strong> In Google Calendar → Settings → <em>Import &amp; export</em> → <strong>Export</strong> to download your <code>.ics</code> file, then select it here. Works offline in your browser!
+          </div>
+          <div class="form-row-2">
+            <div class="form-field"><label class="form-label">Calendar Name</label><input class="input" name="name" placeholder="e.g., Personal Google Cal" required /></div>
+            <div class="form-field"><label class="form-label">Tag Category</label>
+              <select class="select" name="category"><option>Work/Life</option><option>Uni HQ</option><option>Fitness</option><option>Gympulse</option></select>
+            </div>
+          </div>
+          <div class="form-field"><label class="form-label">Select .ics File</label><input class="input" type="file" name="icsFile" accept=".ics,text/calendar" required /></div>
+          <div class="form-field"><label class="form-label">Badge Color</label><input class="color-input" type="color" name="color" value="#6d192f" style="width:72px;height:34px;" /></div>
+          <div class="modal-actions">
+            <button type="submit" class="btn btn-primary">Import .ics File</button>
+          </div>
+        </form>`
+      : `<form id="addCalPasteForm">
+          <div class="cal-guide">
+            Paste raw <code>BEGIN:VCALENDAR ... END:VCALENDAR</code> text directly to import events instantly.
+          </div>
+          <div class="form-row-2">
+            <div class="form-field"><label class="form-label">Calendar Name</label><input class="input" name="name" placeholder="e.g., Imported Schedule" required /></div>
+            <div class="form-field"><label class="form-label">Tag Category</label>
+              <select class="select" name="category"><option>Uni HQ</option><option>Work/Life</option><option>Fitness</option><option>Gympulse</option></select>
+            </div>
+          </div>
+          <div class="form-field"><label class="form-label">.ics Content</label><textarea class="textarea" name="icsText" rows="5" placeholder="BEGIN:VCALENDAR&#10;..." required></textarea></div>
+          <div class="form-field"><label class="form-label">Badge Color</label><input class="color-input" type="color" name="color" value="#3f6212" style="width:72px;height:34px;" /></div>
+          <div class="modal-actions">
+            <button type="submit" class="btn btn-primary">Parse &amp; Add</button>
+          </div>
+        </form>`;
+
+    openModal(
+      "Manage Calendars",
+      `<div>
+        <div class="drawer-section-label" style="margin-top:0;">Connected Feeds (${feeds.length})</div>
+        ${listHtml}
+        <div class="drawer-section-label">Add New Calendar</div>
+        <div class="cal-tabs">
+          <button type="button" class="${calImportMode === "url" ? "active" : ""}" data-cal-mode="url">By URL (.ics)</button>
+          <button type="button" class="${calImportMode === "file" ? "active" : ""}" data-cal-mode="file">Upload .ics</button>
+          <button type="button" class="${calImportMode === "paste" ? "active" : ""}" data-cal-mode="paste">Paste iCal</button>
+        </div>
+        ${formSection}
+      </div>`,
+      (fd, form) => {
+        if (!state.externalCalendars) state.externalCalendars = [];
+        const name = String(fd.get("name") || "").trim();
+        const category = String(fd.get("category") || "Work/Life");
+        const color = String(fd.get("color") || CATEGORY_COLORS[category] || "#2f5170");
+
+        if (form.id === "addCalUrlForm") {
+          const url = normalizeCalendarUrl(fd.get("url"));
+          const useProxy = !!fd.get("useProxy");
+          const feed = { id: uid("feed"), name, url, category, color, useProxy, enabled: true, lastSynced: "", lastError: "", events: [] };
+          const btn = document.getElementById("calUrlSubmitBtn");
+          if (btn) { btn.textContent = "Syncing..."; btn.disabled = true; }
+          fetchICSFromUrl(url, useProxy)
+            .then((ics) => {
+              feed.events = parseICS(ics, feed);
+              feed.lastSynced = new Date().toISOString();
+              state.externalCalendars.push(feed);
+              saveState();
+              render();
+              openManageCalendarsModal();
+              showToast(`Added ${name} (${feed.events.length} events)`);
+            })
+            .catch((err) => {
+              feed.lastError = err.message || "Blocked by CORS — try enabling proxy or Upload .ics";
+              state.externalCalendars.push(feed);
+              saveState();
+              render();
+              openManageCalendarsModal();
+              showToast("Feed saved — see CORS note");
+            });
+          return false;
+        }
+
+        if (form.id === "addCalFileForm") {
+          const fileInput = form.querySelector('input[name="icsFile"]');
+          const file = fileInput?.files?.[0];
+          if (!file) return false;
+          const reader = new FileReader();
+          reader.onload = () => {
+            const feed = { id: uid("feed"), name, url: "", category, color, enabled: true, lastSynced: new Date().toISOString(), lastError: "", events: [] };
+            feed.events = parseICS(String(reader.result || ""), feed);
+            state.externalCalendars.push(feed);
+            saveState();
+            render();
+            openManageCalendarsModal();
+            showToast(`Imported ${feed.events.length} events`);
+          };
+          reader.readAsText(file);
+          return false;
+        }
+
+        if (form.id === "addCalPasteForm") {
+          const icsText = String(fd.get("icsText") || "");
+          const feed = { id: uid("feed"), name, url: "", category, color, enabled: true, lastSynced: new Date().toISOString(), lastError: "", events: [] };
+          feed.events = parseICS(icsText, feed);
+          state.externalCalendars.push(feed);
+          saveState();
+          render();
+          openManageCalendarsModal();
+          showToast(`Imported ${feed.events.length} events`);
+          return false;
+        }
+        return false;
+      },
+      { wide: true, autoFocus: false }
+    );
+
+    // Wire feed controls inside the modal
+    modalBody.querySelectorAll("[data-cal-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        calImportMode = btn.dataset.calMode;
+        openManageCalendarsModal();
+      });
+    });
+    modalBody.querySelectorAll("[data-feed-toggle]").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const f = state.externalCalendars.find((x) => x.id === chk.dataset.feedToggle);
+        if (f) { f.enabled = chk.checked; saveState(); render(); }
+      });
+    });
+    modalBody.querySelectorAll("[data-feed-delete]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.externalCalendars = state.externalCalendars.filter((x) => x.id !== btn.dataset.feedDelete);
+        saveState();
+        render();
+        openManageCalendarsModal();
+        showToast("Calendar removed");
+      });
+    });
+    modalBody.querySelectorAll("[data-feed-sync]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        btn.textContent = "…";
+        btn.disabled = true;
+        try {
+          await syncCalendarFeed(btn.dataset.feedSync);
+          showToast("Calendar synced");
+        } catch {
+          showToast("Sync failed — check CORS / URL");
+        }
+        render();
+        openManageCalendarsModal();
+      });
+    });
+  }
+
   function renderCalendar() {
     const year = state.calYear;
     const month = state.calMonth;
@@ -699,9 +1470,26 @@
     const daysInMonth = new Date(year, month + 1, 0).getDate();
     const prevMonthDays = new Date(year, month, 0).getDate();
 
+    const allEvents = getAllCalendarEvents();
     const filteredEvents = filter === "All"
-      ? state.events
-      : state.events.filter((e) => e.category === filter);
+      ? allEvents
+      : allEvents.filter((e) => e.category === filter);
+
+    const feeds = state.externalCalendars || [];
+    const hasUrlFeeds = feeds.some((f) => !!f.url);
+
+    const feedsBarHtml = feeds.length
+      ? `<div class="cal-feeds-bar">
+          <span style="font-family:var(--font-mono);font-size:10px;text-transform:uppercase;letter-spacing:0.1em;color:var(--ink-muted);">Sources:</span>
+          <span class="feed-chip"><span class="feed-chip-dot" style="background:var(--accent);"></span>Life OS</span>
+          ${feeds.map((f) => `
+            <button type="button" class="feed-chip ${f.enabled === false ? "off" : ""}" data-action="toggle-feed-chip" data-id="${esc(f.id)}" title="Toggle ${esc(f.name)}">
+              <span class="feed-chip-dot" style="background:${esc(f.color || "#2f5170")};"></span>
+              ${esc(f.name)} (${(f.events || []).length})
+            </button>
+          `).join("")}
+        </div>`
+      : "";
 
     const cells = [];
     // Leading previous month days
@@ -715,9 +1503,15 @@
       const isToday = iso === TODAY_ISO;
       const dayEvents = filteredEvents.filter((e) => e.date === iso);
       cells.push(`
-        <div class="cal-day ${isToday ? "is-today" : ""}" data-action="add-event-date" data-date="${iso}" title="Click to add event">
+        <div class="cal-day ${isToday ? "is-today" : ""}" data-action="add-event-date" data-date="${iso}" title="Click empty space to add event">
           <div class="cal-day-num"><span>${d}</span></div>
-          ${dayEvents.slice(0, 3).map((ev) => `<div class="cal-event-chip ${tagClass(ev.category)}">${esc(ev.title)}</div>`).join("")}
+          ${dayEvents.slice(0, 3).map((ev) => {
+            const chipStyle = ev.external ? `background:${esc(ev.color || "#2f5170")};color:#ffffff;` : "";
+            const label = ev.external && ev.timeLabel && ev.timeLabel !== "All day"
+              ? `${ev.timeLabel.replace(":00 ", " ")} ${ev.title}`
+              : ev.title;
+            return `<button type="button" class="cal-event-chip ${ev.external ? "is-external" : tagClass(ev.category)}" style="${chipStyle}" data-action="open-event" data-id="${esc(ev.id)}" data-external="${ev.external ? "1" : "0"}">${esc(label)}</button>`;
+          }).join("")}
           ${dayEvents.length > 3 ? `<div style="font-size:10px;color:var(--ink-muted);">+${dayEvents.length - 3} more</div>` : ""}
         </div>
       `);
@@ -739,8 +1533,9 @@
     const upcomingHtml = upcoming.map((ev) => {
       const dt = parseISO(ev.date);
       const diff = daysUntil(ev.date);
+      const pillStyle = ev.external ? `background:${esc(ev.color || "#2f5170")};color:#ffffff;` : "";
       return `
-        <div class="upcoming-item">
+        <div class="upcoming-item" style="cursor:pointer;" data-action="open-event" data-id="${esc(ev.id)}" data-external="${ev.external ? "1" : "0"}">
           <div class="upcoming-date-box">
             <div class="upcoming-month">${dt.toLocaleDateString("en-US", { month: "short" })}</div>
             <div class="upcoming-day">${dt.getDate()}</div>
@@ -748,11 +1543,11 @@
           <div style="flex:1;min-width:0;">
             <div style="font-weight:500;font-size:13.5px;">${esc(ev.title)}</div>
             <div style="display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap;">
-              <span class="pill ${tagClass(ev.category)}" style="font-size:10px;padding:2px 8px;">${esc(ev.category)}</span>
-              <span style="font-family:var(--font-mono);font-size:10.5px;color:var(--ink-muted);">${diff === 0 ? "Today" : `in ${diff}d`}</span>
+              <span class="pill ${ev.external ? "" : tagClass(ev.category)}" style="font-size:10px;padding:2px 8px;${pillStyle}">${esc(ev.external ? ev.feedName : ev.category)}</span>
+              <span style="font-family:var(--font-mono);font-size:10.5px;color:var(--ink-muted);">${ev.timeLabel ? `${esc(ev.timeLabel)} · ` : ""}${diff === 0 ? "Today" : `in ${diff}d`}</span>
             </div>
           </div>
-          <button class="row-delete" style="opacity:0.45" data-action="delete-event" data-id="${ev.id}" title="Delete event">×</button>
+          ${ev.external ? "" : `<button class="row-delete" style="opacity:0.45" data-action="delete-event" data-id="${ev.id}" title="Delete event">×</button>`}
         </div>
       `;
     }).join("") || `<p style="color:var(--ink-muted);margin:0;">No events scheduled in the next 14 days.</p>`;
@@ -764,15 +1559,18 @@
         <div>
           <div class="page-eyebrow">Unified Schedule</div>
           <h2 class="page-title"><em>Calendar</em></h2>
-          <p class="page-subtitle">Click any day cell to add an event. Color-coded across Uni HQ, Gympulse, Fitness, and Work/Life.</p>
+          <p class="page-subtitle">Connect Google Calendar, Apple iCloud, Outlook, or any .ics URL alongside your local Life OS events.</p>
         </div>
         <div class="header-actions">
+          ${hasUrlFeeds ? `<button class="btn" data-action="sync-all-cals">↻ Sync</button>` : ""}
+          <button class="btn" data-action="manage-calendars">Manage Calendars${feeds.length ? ` (${feeds.length})` : ""}</button>
           <button class="btn btn-primary" data-action="add-event-date" data-date="${TODAY_ISO}">+ New Event</button>
         </div>
       </div>
 
       <div class="split-main-rail" style="grid-template-columns:minmax(0,1.75fr) minmax(270px,1fr);">
         <section class="card">
+          ${feedsBarHtml}
           <div class="cal-toolbar">
             <div style="display:flex;align-items:center;gap:10px;">
               <button class="icon-btn" data-action="cal-prev" aria-label="Previous month">‹</button>
@@ -1460,8 +2258,29 @@
         saveState();
         render();
         break;
-      case "add-event-date":
+      case "manage-calendars":
+        openManageCalendarsModal();
+        break;
+      case "sync-all-cals":
+        syncAllCalendarFeeds();
+        break;
+      case "toggle-feed-chip": {
+        const f = (state.externalCalendars || []).find((x) => x.id === target.dataset.id);
+        if (f) {
+          f.enabled = f.enabled === false ? true : false;
+          saveState();
+          render();
+        }
+        break;
+      }
+      case "open-event": {
         if (e.target.closest(".row-delete")) break;
+        const found = getAllCalendarEvents().find((ev) => ev.id === target.dataset.id);
+        if (found) openEventDetailModal(found);
+        break;
+      }
+      case "add-event-date":
+        if (e.target.closest(".row-delete") || e.target.closest(".cal-event-chip")) break;
         openModal(
           "Add Calendar Event",
           `<form>

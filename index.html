@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
   <title>Life OS — Personal StatMaxx Dashboard</title>
   <meta name="description" content="A personalized StatMaxx-style Life OS dashboard with editorial serif typography, per-tab color themes, and automatic localStorage persistence." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -18,7 +19,12 @@
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="3" y1="7" x2="21" y2="7"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="17" x2="21" y2="17"/></svg>
       </button>
       <span class="mobile-brand">Life <em>OS</em></span>
-      <span class="mobile-date" id="mobileDate">Dec 19</span>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <span class="mobile-date" id="mobileDate">Dec 19</span>
+        <button class="icon-btn" id="mobileThemeBtn" aria-label="Customize colors" title="Customize colors">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
+        </button>
+      </div>
     </header>
 
     <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
@@ -72,6 +78,13 @@
       </nav>
 
       <div class="sidebar-footer">
+        <button class="theme-trigger-btn" id="btnOpenTheme" type="button">
+          <span class="theme-trigger-left">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
+            <span>Customize Colors</span>
+          </span>
+          <span class="theme-trigger-swatches" id="themeTriggerSwatches"></span>
+        </button>
         <div class="sync-status">
           <span class="sync-dot"></span>
           <span>Saved locally</span>
@@ -105,6 +118,21 @@
       <div class="modal-body" id="modalBody"></div>
     </div>
   </div>
+
+  <!-- Theme Customizer Drawer -->
+  <div class="drawer-backdrop" id="themeBackdrop" hidden></div>
+  <aside class="theme-drawer" id="themeDrawer" aria-label="Theme color customizer" hidden>
+    <div class="drawer-header">
+      <div>
+        <div class="card-kicker">Color Studio</div>
+        <h2 class="drawer-title">Customize <em>Colors</em></h2>
+      </div>
+      <button class="icon-btn" id="themeCloseBtn" aria-label="Close color customizer">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="drawer-body" id="themeDrawerBody"></div>
+  </aside>
 
   <!-- Toast Notification -->
   <div class="toast" id="toast" role="status" aria-live="polite"></div>

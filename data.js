@@ -111,9 +111,47 @@ window.LIFE_OS_WORKOUTS = {
   ]
 };
 
+window.LIFE_OS_TAB_LABELS = {
+  overview: "The Overview",
+  today: "Today",
+  habits: "Habits & Wellbeing",
+  calendar: "Calendar",
+  uni: "Uni HQ",
+  projects: "Projects HQ",
+  fitness: "Fitness HQ",
+  travel: "Travel & Life HQ"
+};
+
+window.LIFE_OS_DEFAULT_PALETTES = {
+  overview: { bg: "#f5efe4", surface: "#fcf9f3", sidebarBg: "#eee5d6", ink: "#241913", accent: "#8c5633" },
+  today:    { bg: "#0c1728", surface: "#14243b", sidebarBg: "#0a1322", ink: "#f4efe6", accent: "#eab96f" },
+  habits:   { bg: "#09101d", surface: "#101b2e", sidebarBg: "#070d18", ink: "#edf2f8", accent: "#5eead4" },
+  calendar: { bg: "#f4eee2", surface: "#fdfaf4", sidebarBg: "#ece3d2", ink: "#231812", accent: "#7f4f24" },
+  uni:      { bg: "#fbf2c4", surface: "#fffbe8", sidebarBg: "#f3e6a8", ink: "#5c1324", accent: "#6e182c" },
+  projects: { bg: "#eef1f4", surface: "#ffffff", sidebarBg: "#e5eaef", ink: "#1b2530", accent: "#2f5170" },
+  fitness:  { bg: "#101c16", surface: "#17271f", sidebarBg: "#0c1611", ink: "#eef4ed", accent: "#a6db74" },
+  travel:   { bg: "#f3eae0", surface: "#fbf6f0", sidebarBg: "#eaded0", ink: "#2b1d15", accent: "#b4532a" }
+};
+
+window.LIFE_OS_THEME_PRESETS = [
+  { id: "cream-espresso",  name: "Cream & Espresso",   bg: "#f5efe4", surface: "#fcf9f3", sidebarBg: "#eee5d6", ink: "#241913", accent: "#8c5633" },
+  { id: "paper-charcoal",  name: "Paper & Charcoal",   bg: "#f6f6f4", surface: "#ffffff", sidebarBg: "#ecece9", ink: "#1d1d1b", accent: "#3f3f46" },
+  { id: "butter-burgundy", name: "Butter & Burgundy",  bg: "#fbf2c4", surface: "#fffbe8", sidebarBg: "#f3e6a8", ink: "#5c1324", accent: "#6e182c" },
+  { id: "alabaster-slate", name: "Alabaster & Slate",  bg: "#eef1f4", surface: "#ffffff", sidebarBg: "#e5eaef", ink: "#1b2530", accent: "#2f5170" },
+  { id: "sand-terracotta", name: "Sand & Terracotta",  bg: "#f3eae0", surface: "#fbf6f0", sidebarBg: "#eaded0", ink: "#2b1d15", accent: "#b4532a" },
+  { id: "sage-pine",       name: "Sage Mist & Pine",   bg: "#e9efe9", surface: "#f7faf7", sidebarBg: "#dde6dd", ink: "#1c2e22", accent: "#2f6b47" },
+  { id: "rose-wine",       name: "Blush Paper & Wine", bg: "#f7eded", surface: "#fdf8f8", sidebarBg: "#efe1e1", ink: "#3d1822", accent: "#8c2c44" },
+  { id: "deep-navy",       name: "Deep Navy & Gold",   bg: "#0c1728", surface: "#14243b", sidebarBg: "#0a1322", ink: "#f4efe6", accent: "#eab96f" },
+  { id: "midnight-teal",   name: "Midnight & Teal",    bg: "#09101d", surface: "#101b2e", sidebarBg: "#070d18", ink: "#edf2f8", accent: "#5eead4" },
+  { id: "forest-sage",     name: "Forest & Sage",      bg: "#101c16", surface: "#17271f", sidebarBg: "#0c1611", ink: "#eef4ed", accent: "#a6db74" },
+  { id: "charcoal-ivory",  name: "Charcoal & Ivory",   bg: "#141416", surface: "#1d1d21", sidebarBg: "#0f0f11", ink: "#f4f3ef", accent: "#d6c3a5" },
+  { id: "plum-champagne",  name: "Plum & Champagne",   bg: "#1d1120", surface: "#28182c", sidebarBg: "#150c18", ink: "#f6eef4", accent: "#e5b8c8" }
+];
+
 window.createDefaultState = function () {
   return {
     activeTab: "overview",
+    customThemes: {},
 
     /* Main Quests (Home / The Overview) */
     quests: [
@@ -208,6 +246,7 @@ window.createDefaultState = function () {
     calYear: 2026,
     calMonth: 11, // 0-indexed => December 2026
     calFilter: "All",
+    externalCalendars: [],
     events: [
       { id: "ev1", date: "2026-12-19", title: "Review Gympulse UI", category: "Gympulse" },
       { id: "ev2", date: "2026-12-21", title: "Upper A + HIIT", category: "Fitness" },
