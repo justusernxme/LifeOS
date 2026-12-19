@@ -246,6 +246,7 @@ window.createDefaultState = function () {
     calYear: 2026,
     calMonth: 11, // 0-indexed => December 2026
     calFilter: "All",
+    calAutoSync: true,
     externalCalendars: [],
     events: [
       { id: "ev1", date: "2026-12-19", title: "Review Gympulse UI", category: "Gympulse" },

@@ -955,7 +955,7 @@
   }
 
   /* -------------------- 4. CALENDAR & EXTERNAL ICAL SYNC -------------------- */
-  let calImportMode = "url"; // "url" | "file" | "paste"
+  let calImportMode = "gas"; // "gas" | "url" | "file" | "paste"
 
   const CATEGORY_COLORS = {
     "Uni HQ": "#6d192f",
@@ -1173,12 +1173,97 @@
     );
   }
 
+  const GAS_SNIPPET = [
+    'const SECRET_TOKEN = ""; // Optional: e.g. "my-lifeos-key-2026"',
+    "const DAYS_BACK = 30;",
+    "const DAYS_AHEAD = 180;",
+    "",
+    "function doGet(e) {",
+    "  const params = (e && e.parameter) ? e.parameter : {};",
+    '  if (SECRET_TOKEN && params.token !== SECRET_TOKEN) return jsonResponse({ ok: false, error: "Invalid token." });',
+    "  const now = new Date();",
+    "  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - DAYS_BACK);",
+    "  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + DAYS_AHEAD);",
+    '  const filterName = String(params.calendar || "").trim().toLowerCase();',
+    '  const tz = Session.getScriptTimeZone() || "UTC";',
+    "  try {",
+    "    const allCals = CalendarApp.getAllCalendars();",
+    '    const matchedCals = filterName && filterName !== "all"',
+    "      ? allCals.filter((c) => c.getName().toLowerCase() === filterName || c.getId().toLowerCase() === filterName)",
+    "      : allCals;",
+    "    const events = [];",
+    "    matchedCals.forEach((cal) => {",
+    "      const calName = cal.getName();",
+    '      const calColor = cal.getColor() || "#2f5170";',
+    "      cal.getEvents(start, end).forEach((ev) => {",
+    "        const s = ev.getStartTime();",
+    "        const isAllDay = ev.isAllDayEvent();",
+    '        const isoDate = Utilities.formatDate(s, tz, "yyyy-MM-dd");',
+    '        const timeLabel = isAllDay ? "All day" : Utilities.formatDate(s, tz, "h:mm a");',
+    '        events.push({ uid: ev.getId() + "_" + isoDate, title: ev.getTitle() || "(No title)", date: isoDate, timeLabel, allDay: isAllDay, location: ev.getLocation() || "", description: ev.getDescription() || "", calendarName: calName, calendarColor: calColor });',
+    "      });",
+    "    });",
+    "    events.sort((a, b) => a.date.localeCompare(b.date));",
+    "    return jsonResponse({ ok: true, syncedAt: new Date().toISOString(), events });",
+    "  } catch (err) {",
+    '    return jsonResponse({ ok: false, error: err && err.message ? err.message : "Failed to read calendar." });',
+    "  }",
+    "}",
+    "function jsonResponse(obj) {",
+    "  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);",
+    "}"
+  ].join("\n");
+
+  async function fetchGoogleScriptFeed(feed) {
+    const base = String(feed.url || "").trim();
+    if (!/^https:\/\/script\.google\.com\//i.test(base)) {
+      throw new Error("URL must start with https://script.google.com/macros/s/...");
+    }
+    const u = new URL(base);
+    if (feed.token) u.searchParams.set("token", feed.token);
+    if (feed.calendarFilter) u.searchParams.set("calendar", feed.calendarFilter);
+
+    const res = await fetch(u.toString(), { redirect: "follow", cache: "no-store" });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} from Google Apps Script.`);
+    }
+    const text = await res.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new Error("Script did not return JSON — make sure 'Who has access' is set to Anyone.");
+    }
+    if (!data.ok) {
+      throw new Error(data.error || "Script returned an error.");
+    }
+    return (data.events || []).map((ev, idx) => ({
+      id: `${feed.id}_${idx}_${ev.date}`,
+      uid: ev.uid || "",
+      title: ev.title || "(No title)",
+      date: ev.date,
+      timeLabel: ev.timeLabel || (ev.allDay ? "All day" : ""),
+      allDay: !!ev.allDay,
+      location: ev.location || "",
+      description: ev.description || "",
+      category: feed.category || "Work/Life",
+      color: feed.color || ev.calendarColor || CATEGORY_COLORS[feed.category] || "#2f5170",
+      feedId: feed.id,
+      feedName: ev.calendarName && !feed.calendarFilter ? `${feed.name} · ${ev.calendarName}` : feed.name,
+      external: true
+    }));
+  }
+
   async function syncCalendarFeed(feedId) {
     const feed = (state.externalCalendars || []).find((f) => f.id === feedId);
     if (!feed || !feed.url) return false;
     try {
-      const ics = await fetchICSFromUrl(feed.url, feed.useProxy);
-      feed.events = parseICS(ics, feed);
+      if (feed.sourceType === "gas") {
+        feed.events = await fetchGoogleScriptFeed(feed);
+      } else {
+        const ics = await fetchICSFromUrl(feed.url, feed.useProxy);
+        feed.events = parseICS(ics, feed);
+      }
       feed.lastSynced = new Date().toISOString();
       feed.lastError = "";
       saveState();
@@ -1190,13 +1275,13 @@
     }
   }
 
-  async function syncAllCalendarFeeds() {
+  async function syncAllCalendarFeeds(silent = false) {
     const urlFeeds = (state.externalCalendars || []).filter((f) => f.url);
     if (!urlFeeds.length) {
-      showToast("No URL calendars to sync");
+      if (!silent) showToast("No URL calendars to sync");
       return;
     }
-    showToast(`Syncing ${urlFeeds.length} calendar${urlFeeds.length > 1 ? "s" : ""}...`);
+    if (!silent) showToast(`Syncing ${urlFeeds.length} calendar${urlFeeds.length > 1 ? "s" : ""}...`);
     let ok = 0;
     let failed = 0;
     for (const f of urlFeeds) {
@@ -1207,9 +1292,11 @@
         failed++;
       }
     }
-    render();
-    if (failed === 0) showToast(`Synced ${ok} calendar${ok > 1 ? "s" : ""}`);
-    else showToast(`Synced ${ok}, ${failed} failed (check Manage Calendars)`);
+    if (ok > 0 || !silent) render();
+    if (!silent) {
+      if (failed === 0) showToast(`Synced ${ok} calendar${ok > 1 ? "s" : ""}`);
+      else showToast(`Synced ${ok}, ${failed} failed (check Manage Calendars)`);
+    }
   }
 
   function getAllCalendarEvents() {
@@ -1307,10 +1394,10 @@
                 <span class="feed-chip-dot" style="background:${esc(f.color || "#2f5170")};"></span>
                 <div class="cal-source-info">
                   <div class="cal-source-name">${esc(f.name)}</div>
-                  <div class="cal-source-meta">${esc(f.category)} · ${f.url ? (f.useProxy ? "URL (Proxy)" : "URL (Direct)") : "Imported .ics"} · ${syncText}</div>
+                  <div class="cal-source-meta">${esc(f.category)} · ${f.sourceType === "gas" ? "Google Script (Live)" : f.url ? (f.useProxy ? "URL (Proxy)" : "URL (Direct)") : "Imported .ics"} · ${syncText}</div>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;">
-                  ${f.url && !f.useProxy && f.lastError ? `<button type="button" class="btn btn-sm btn-primary" data-feed-proxy-sync="${esc(f.id)}">Retry w/ Proxy</button>` : ""}
+                  ${f.url && f.sourceType !== "gas" && !f.useProxy && f.lastError ? `<button type="button" class="btn btn-sm btn-primary" data-feed-proxy-sync="${esc(f.id)}">Retry w/ Proxy</button>` : ""}
                   ${f.url ? `<button type="button" class="btn btn-sm" data-feed-sync="${esc(f.id)}">Sync</button>` : ""}
                   <button type="button" class="row-delete" style="opacity:0.65" data-feed-delete="${esc(f.id)}" title="Remove calendar">×</button>
                 </div>
@@ -1320,7 +1407,31 @@
         </div>`
       : `<p style="font-size:13px;color:var(--ink-muted);margin:0 0 12px;">No external calendars connected yet. Add a Google Calendar, Apple iCloud, Outlook, or Canvas feed below.</p>`;
 
-    const formSection = calImportMode === "url"
+    const formSection = calImportMode === "gas"
+      ? `<form id="addCalGasForm">
+          <div class="cal-guide">
+            <strong>Private Live Sync (No Proxy):</strong> Deploy <code>google-calendar-sync.gs</code> at <a href="https://script.google.com" target="_blank" rel="noopener">script.google.com</a> as a Web App (<em>Execute as: Me</em> · <em>Who has access: Anyone</em>), then paste the <code>/exec</code> URL below.
+            <div style="margin-top:8px;">
+              <button type="button" class="btn btn-sm" id="btnCopyGasScript">Copy Apps Script Code</button>
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="form-field"><label class="form-label">Calendar Label</label><input class="input" name="name" placeholder="e.g., Google Calendar" required /></div>
+            <div class="form-field"><label class="form-label">Tag Category</label>
+              <select class="select" name="category"><option>Uni HQ</option><option>Work/Life</option><option>Fitness</option><option>Gympulse</option></select>
+            </div>
+          </div>
+          <div class="form-field"><label class="form-label">Apps Script Web App URL</label><input class="input" name="url" placeholder="https://script.google.com/macros/s/.../exec" required /></div>
+          <div class="form-row-2">
+            <div class="form-field"><label class="form-label">Filter Calendar Name (optional)</label><input class="input" name="calendarFilter" placeholder="Blank = all calendars (e.g. Classes)" /></div>
+            <div class="form-field"><label class="form-label">Secret Token (optional)</label><input class="input" name="token" placeholder="Must match SECRET_TOKEN" /></div>
+          </div>
+          <div class="form-field"><label class="form-label">Badge Color</label><input class="color-input" type="color" name="color" value="#2f5170" style="width:72px;height:34px;" /></div>
+          <div class="modal-actions">
+            <button type="submit" class="btn btn-primary" id="calGasSubmitBtn">Connect Live Sync</button>
+          </div>
+        </form>`
+      : calImportMode === "url"
       ? `<form id="addCalUrlForm">
           <div class="cal-guide">
             <strong>Google Calendar URL:</strong> Open Google Calendar → Settings (⚙) → select your calendar on the left → <em>Integrate calendar</em> → copy <strong>Secret address in iCal format</strong> (or public <code>.ics</code> URL). Also works with iCloud (<code>webcal://</code>), Outlook, &amp; Canvas LMS feeds.
@@ -1383,9 +1494,14 @@
       `<div>
         <div class="drawer-section-label" style="margin-top:0;">Connected Feeds (${feeds.length})</div>
         ${listHtml}
+        <label class="cal-check-inline" style="margin:0 0 14px;">
+          <input type="checkbox" class="check-box" id="calAutoSyncToggle" ${state.calAutoSync !== false ? "checked" : ""} style="width:16px;height:16px;" />
+          <span>Auto-sync live calendars in the background when opening Life OS (every 5+ min)</span>
+        </label>
         <div class="drawer-section-label">Add New Calendar</div>
         <div class="cal-tabs">
-          <button type="button" class="${calImportMode === "url" ? "active" : ""}" data-cal-mode="url">By URL (.ics)</button>
+          <button type="button" class="${calImportMode === "gas" ? "active" : ""}" data-cal-mode="gas">Google Script</button>
+          <button type="button" class="${calImportMode === "url" ? "active" : ""}" data-cal-mode="url">By URL</button>
           <button type="button" class="${calImportMode === "file" ? "active" : ""}" data-cal-mode="file">Upload .ics</button>
           <button type="button" class="${calImportMode === "paste" ? "active" : ""}" data-cal-mode="paste">Paste iCal</button>
         </div>
@@ -1396,6 +1512,34 @@
         const name = String(fd.get("name") || "").trim();
         const category = String(fd.get("category") || "Work/Life");
         const color = String(fd.get("color") || CATEGORY_COLORS[category] || "#2f5170");
+
+        if (form.id === "addCalGasForm") {
+          const url = String(fd.get("url") || "").trim();
+          const token = String(fd.get("token") || "").trim();
+          const calendarFilter = String(fd.get("calendarFilter") || "").trim();
+          const feed = { id: uid("feed"), sourceType: "gas", name, url, token, calendarFilter, category, color, enabled: true, lastSynced: "", lastError: "", events: [] };
+          const btn = document.getElementById("calGasSubmitBtn");
+          if (btn) { btn.textContent = "Connecting..."; btn.disabled = true; }
+          fetchGoogleScriptFeed(feed)
+            .then((events) => {
+              feed.events = events;
+              feed.lastSynced = new Date().toISOString();
+              state.externalCalendars.push(feed);
+              saveState();
+              render();
+              openManageCalendarsModal();
+              showToast(`Connected ${name} (${events.length} events)`);
+            })
+            .catch((err) => {
+              feed.lastError = err.message || "Could not connect to Apps Script.";
+              state.externalCalendars.push(feed);
+              saveState();
+              render();
+              openManageCalendarsModal();
+              showToast("Saved — check script URL / access");
+            });
+          return false;
+        }
 
         if (form.id === "addCalUrlForm") {
           const url = normalizeCalendarUrl(fd.get("url"));
@@ -1459,6 +1603,18 @@
     );
 
     // Wire feed controls inside the modal
+    document.getElementById("calAutoSyncToggle")?.addEventListener("change", (e) => {
+      state.calAutoSync = e.target.checked;
+      saveState();
+      showToast(state.calAutoSync ? "Auto-sync enabled" : "Auto-sync paused");
+    });
+    document.getElementById("btnCopyGasScript")?.addEventListener("click", () => {
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(GAS_SNIPPET).then(() => showToast("Apps Script copied!")).catch(() => showToast("Copy google-calendar-sync.gs manually"));
+      } else {
+        showToast("Open google-calendar-sync.gs to copy");
+      }
+    });
     modalBody.querySelectorAll("[data-cal-mode]").forEach((btn) => {
       btn.addEventListener("click", () => {
         calImportMode = btn.dataset.calMode;
@@ -2559,4 +2715,20 @@
 
   // Boot
   setTab(state.activeTab || "overview");
+
+  // Silent background auto-sync for live feeds (if last synced > 5 min ago)
+  setTimeout(() => {
+    if (state.calAutoSync === false) return;
+    const fiveMin = 5 * 60 * 1000;
+    const now = Date.now();
+    const stale = (state.externalCalendars || []).filter((f) => {
+      if (!f.url || f.enabled === false) return false;
+      if (f.sourceType !== "gas" && !f.useProxy) return false;
+      const last = f.lastSynced ? new Date(f.lastSynced).getTime() : 0;
+      return now - last > fiveMin;
+    });
+    if (stale.length) {
+      syncAllCalendarFeeds(true);
+    }
+  }, 600);
 })();

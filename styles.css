@@ -1232,7 +1232,7 @@ a:hover { text-decoration: underline; }
 .cal-source-meta { font-size: 11.5px; color: var(--ink-muted); }
 .cal-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 4px;
   padding: 4px;
   border-radius: var(--radius-pill);
@@ -1244,10 +1244,11 @@ a:hover { text-decoration: underline; }
   border: none;
   background: transparent;
   color: var(--ink-muted);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
-  padding: 6px 8px;
+  padding: 6px 6px;
   border-radius: var(--radius-pill);
+  white-space: nowrap;
 }
 .cal-tabs button.active {
   background: var(--accent);
