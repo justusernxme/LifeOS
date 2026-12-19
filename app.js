@@ -978,12 +978,55 @@
   /* -------------------- 4. CALENDAR & EXTERNAL ICAL SYNC -------------------- */
   let calImportMode = "gas"; // "gas" | "url" | "file" | "paste"
 
+  const DEFAULT_CAL_CATEGORIES = [
+    { id: "Uni HQ", name: "Uni HQ", color: "#6d192f" },
+    { id: "Gympulse", name: "Gympulse", color: "#2f5170" },
+    { id: "Fitness", name: "Fitness", color: "#3f6212" },
+    { id: "Work/Life", name: "Work/Life", color: "#b4532a" }
+  ];
+
   const CATEGORY_COLORS = {
     "Uni HQ": "#6d192f",
     "Gympulse": "#2f5170",
     "Fitness": "#3f6212",
     "Work/Life": "#b4532a"
   };
+
+  function getCalendarCategories() {
+    if (!Array.isArray(state.calendarCategories) || !state.calendarCategories.length) {
+      state.calendarCategories = DEFAULT_CAL_CATEGORIES.map((c) => Object.assign({}, c));
+    }
+    return state.calendarCategories;
+  }
+
+  function getCategoryMeta(id) {
+    const cats = getCalendarCategories();
+    return cats.find((c) => c.id === id) || cats.find((c) => c.name === id) || null;
+  }
+
+  function getCategoryColor(id) {
+    const meta = getCategoryMeta(id);
+    if (meta && meta.color) return meta.color;
+    return CATEGORY_COLORS[id] || "#2f5170";
+  }
+
+  function getCategoryLabel(id) {
+    const meta = getCategoryMeta(id);
+    return meta ? meta.name : (id || "Other");
+  }
+
+  function chipInlineStyle(bgHex) {
+    const bg = bgHex || "#2f5170";
+    const ink = contrastInk(bg);
+    const border = luminance(bg) > 0.72 ? "border:1px solid rgba(24,20,18,0.18);" : "";
+    return `background:${esc(bg)};color:${ink};${border}`;
+  }
+
+  function buildCategoryOptionsHtml(selectedId) {
+    return getCalendarCategories()
+      .map((c) => `<option value="${esc(c.id)}" ${c.id === selectedId ? "selected" : ""}>${esc(c.name)}</option>`)
+      .join("");
+  }
 
   function unescapeIcs(val) {
     return String(val || "")
@@ -1364,7 +1407,7 @@
     const local = (state.events || []).map((ev) => ({
       ...ev,
       external: false,
-      color: CATEGORY_COLORS[ev.category] || "#2f5170"
+      color: getCategoryColor(ev.category)
     }));
     const ext = [];
     (state.externalCalendars || []).forEach((feed) => {
@@ -1378,9 +1421,10 @@
         if (sm.enabled === false) return;
 
         const baseCategory = sm.category || feed.category || ev.category || "Work/Life";
-        const baseColor = sm.color || ev.originalColor || ev.calendarColor || (isMulti ? ev.color : feed.color) || CATEGORY_COLORS[baseCategory] || "#2f5170";
+        const baseColor = sm.color || ev.originalColor || ev.calendarColor || (isMulti ? ev.color : feed.color) || getCategoryColor(baseCategory);
         const ovKey = getEventOverrideKey({ ...ev, feedId: feed.id });
         const ov = overrides[ovKey] || {};
+        const displaySubName = sm.displayName || subName;
 
         ext.push({
           ...ev,
@@ -1390,7 +1434,7 @@
           color: ov.color || baseColor,
           hasOverride: !!(ov.category || ov.color),
           overrideKey: ovKey,
-          feedName: isMulti ? subName : (subName && subName !== feed.name ? `${feed.name} · ${subName}` : feed.name),
+          feedName: isMulti ? displaySubName : (displaySubName && displaySubName !== feed.name ? `${feed.name} · ${displaySubName}` : feed.name),
           external: true
         });
       });
@@ -1398,28 +1442,251 @@
     return local.concat(ext);
   }
 
+  function openCustomizeCategoriesModal() {
+    const cats = getCalendarCategories();
+    const rowsHtml = cats.map((c) => `
+      <div class="cat-edit-row" data-cat-row="${esc(c.id)}">
+        <input type="color" class="color-input" value="${esc(c.color || "#2f5170")}" data-cat-color="${esc(c.id)}" title="Color for ${esc(c.name)}" />
+        <input type="text" class="input" value="${esc(c.name)}" data-cat-name="${esc(c.id)}" aria-label="Rename ${esc(c.name)}" />
+        <button type="button" class="row-delete" style="opacity:0.65" data-cat-del="${esc(c.id)}" title="Delete category">×</button>
+      </div>
+    `).join("");
+
+    openModal(
+      "Customize Category Tabs",
+      `<div>
+        <div class="cal-guide">
+          Rename, recolor, add, or remove the filter tabs shown above your Calendar (like <strong>Uni HQ</strong>, <strong>Gympulse</strong>, <strong>Fitness</strong>, <strong>Work/Life</strong>). Existing events stay linked automatically when you rename a tab.
+        </div>
+        <div class="submap-list">${rowsHtml}</div>
+        <form id="addCalCategoryForm" class="inline-add" style="margin-top:4px;align-items:center;">
+          <input type="color" class="color-input" name="color" value="#3b82f6" style="width:36px;height:36px;flex-shrink:0;" title="New category color" />
+          <input class="input" name="name" placeholder="New tab name (e.g., RA Duty, Canvas)..." required />
+          <button class="btn btn-primary btn-sm" type="submit" style="white-space:nowrap;">+ Add</button>
+        </form>
+        <div class="modal-actions" style="justify-content:space-between;">
+          <button type="button" class="btn btn-sm" data-cat-action="reset">Reset Defaults</button>
+          <button type="button" class="btn btn-sm btn-primary" data-cat-action="done">Done</button>
+        </div>
+      </div>`,
+      (fd, form) => {
+        if (form.id === "addCalCategoryForm") {
+          const name = String(fd.get("name") || "").trim();
+          const color = String(fd.get("color") || "#3b82f6");
+          if (!name) return false;
+          const id = uid("cat");
+          getCalendarCategories().push({ id, name, color });
+          saveState();
+          render();
+          openCustomizeCategoriesModal();
+          showToast(`Added "${name}"`);
+          return false;
+        }
+        return false;
+      },
+      { autoFocus: false }
+    );
+
+    modalBody.querySelectorAll("[data-cat-name]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const meta = getCategoryMeta(inp.dataset.catName);
+        if (meta && inp.value.trim()) {
+          meta.name = inp.value.trim();
+          saveState();
+          render();
+        }
+      });
+    });
+    modalBody.querySelectorAll("[data-cat-color]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const meta = getCategoryMeta(inp.dataset.catColor);
+        if (meta) {
+          meta.color = inp.value;
+          saveState();
+          render();
+        }
+      });
+    });
+    modalBody.querySelectorAll("[data-cat-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const catsNow = getCalendarCategories();
+        if (catsNow.length <= 1) {
+          showToast("Keep at least 1 category");
+          return;
+        }
+        const delId = btn.dataset.catDel;
+        state.calendarCategories = catsNow.filter((c) => c.id !== delId);
+        if (state.calFilter === delId) state.calFilter = "All";
+        saveState();
+        render();
+        openCustomizeCategoriesModal();
+        showToast("Category removed");
+      });
+    });
+    modalBody.querySelectorAll("[data-cat-action]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.catAction === "reset") {
+          state.calendarCategories = DEFAULT_CAL_CATEGORIES.map((c) => Object.assign({}, c));
+          state.calFilter = "All";
+          saveState();
+          render();
+          openCustomizeCategoriesModal();
+          showToast("Categories reset");
+        } else {
+          closeModal();
+        }
+      });
+    });
+  }
+
+  function openAllSourcesEditorModal() {
+    const feeds = state.externalCalendars || [];
+    if (!feeds.length) {
+      openManageCalendarsModal();
+      return;
+    }
+    const items = [];
+    feeds.forEach((feed) => {
+      if (!feed.subMappings) feed.subMappings = {};
+      const subs = getSubCalendarSummary(feed);
+      subs.forEach((s) => items.push({ feed, sub: s }));
+    });
+
+    const rowsHtml = items.map(({ feed, sub }) => {
+      const sm = feed.subMappings[sub.name] || {};
+      const enabled = feed.enabled !== false && sm.enabled !== false;
+      const displayName = sm.displayName || sub.name;
+      const cat = sm.category || feed.category || getCalendarCategories()[0].id;
+      const col = sm.color || sub.originalColor || feed.color || getCategoryColor(cat);
+      return `
+        <div class="submap-row-rename">
+          <input type="checkbox" class="check-box" ${enabled ? "checked" : ""} data-as-toggle="1" data-feed-id="${esc(feed.id)}" data-sub="${esc(sub.name)}" title="Show/hide" />
+          <div style="min-width:0;">
+            <input class="input" value="${esc(displayName)}" data-as-name="1" data-feed-id="${esc(feed.id)}" data-sub="${esc(sub.name)}" aria-label="Display name for ${esc(sub.name)}" />
+            <div class="submap-orig">${esc(sub.name)} · ${sub.count} event${sub.count === 1 ? "" : "s"}</div>
+          </div>
+          <select class="select" data-as-cat="1" data-feed-id="${esc(feed.id)}" data-sub="${esc(sub.name)}">
+            ${buildCategoryOptionsHtml(cat)}
+          </select>
+          <input type="color" class="color-input" value="${esc(col)}" data-as-color="1" data-feed-id="${esc(feed.id)}" data-sub="${esc(sub.name)}" title="Color" />
+        </div>
+      `;
+    }).join("");
+
+    openModal(
+      "Customize Calendar Sources",
+      `<div>
+        <div class="cal-guide">
+          Rename long calendar labels (e.g., <em>Jeffrey Chen Calendar (Canvas)</em> → <em>Canvas</em>), adjust colors, assign each label to a filter category, or hide sources you don't want visible.
+        </div>
+        <div class="submap-list">${rowsHtml}</div>
+        <div class="modal-actions" style="justify-content:space-between;">
+          <button type="button" class="btn btn-sm" data-as-action="reset">Reset Names &amp; Colors</button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-sm" data-as-action="manage">Manage Feeds</button>
+            <button type="button" class="btn btn-sm btn-primary" data-as-action="done">Done</button>
+          </div>
+        </div>
+      </div>`,
+      null,
+      { wide: true, autoFocus: false }
+    );
+
+    const ensure = (feedId, subName) => {
+      const f = state.externalCalendars.find((x) => x.id === feedId);
+      if (!f) return null;
+      if (!f.subMappings) f.subMappings = {};
+      if (!f.subMappings[subName]) f.subMappings[subName] = {};
+      return { f, sm: f.subMappings[subName] };
+    };
+
+    modalBody.querySelectorAll("[data-as-toggle]").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const res = ensure(chk.dataset.feedId, chk.dataset.sub);
+        if (res) {
+          res.sm.enabled = chk.checked;
+          if (chk.checked && res.f.enabled === false) res.f.enabled = true;
+          saveState();
+          render();
+        }
+      });
+    });
+    modalBody.querySelectorAll("[data-as-name]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const res = ensure(inp.dataset.feedId, inp.dataset.sub);
+        if (res) {
+          res.sm.displayName = inp.value.trim();
+          saveState();
+          render();
+        }
+      });
+    });
+    modalBody.querySelectorAll("[data-as-cat]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const res = ensure(sel.dataset.feedId, sel.dataset.sub);
+        if (res) {
+          res.sm.category = sel.value;
+          saveState();
+          render();
+        }
+      });
+    });
+    modalBody.querySelectorAll("[data-as-color]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const res = ensure(inp.dataset.feedId, inp.dataset.sub);
+        if (res) {
+          res.sm.color = inp.value;
+          saveState();
+          render();
+        }
+      });
+    });
+    modalBody.querySelectorAll("[data-as-action]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const act = btn.dataset.asAction;
+        if (act === "reset") {
+          feeds.forEach((f) => {
+            if (!f.subMappings) return;
+            Object.keys(f.subMappings).forEach((k) => {
+              delete f.subMappings[k].displayName;
+              delete f.subMappings[k].color;
+            });
+          });
+          saveState();
+          render();
+          openAllSourcesEditorModal();
+          showToast("Restored original names & colors");
+        } else if (act === "manage") {
+          openManageCalendarsModal();
+        } else {
+          closeModal();
+        }
+      });
+    });
+  }
+
   function openMapLabelsModal(feedId) {
     const feed = (state.externalCalendars || []).find((f) => f.id === feedId);
     if (!feed) return;
     if (!feed.subMappings) feed.subMappings = {};
     const subs = getSubCalendarSummary(feed);
-    const cats = ["Uni HQ", "Gympulse", "Fitness", "Work/Life"];
 
     const rowsHtml = subs.length
       ? subs.map((s) => {
           const sm = feed.subMappings[s.name] || {};
           const enabled = sm.enabled !== false;
-          const cat = sm.category || feed.category || "Work/Life";
-          const col = sm.color || s.originalColor || feed.color || CATEGORY_COLORS[cat] || "#2f5170";
+          const displayName = sm.displayName || s.name;
+          const cat = sm.category || feed.category || getCalendarCategories()[0].id;
+          const col = sm.color || s.originalColor || feed.color || getCategoryColor(cat);
           return `
-            <div class="submap-row" data-sub-row="${esc(s.name)}">
+            <div class="submap-row-rename" data-sub-row="${esc(s.name)}">
               <input type="checkbox" class="check-box" ${enabled ? "checked" : ""} data-sub-toggle="${esc(s.name)}" title="Show/hide label" />
               <div style="min-width:0;">
-                <div class="submap-name">${esc(s.name)}</div>
-                <div class="submap-count">${s.count} event${s.count === 1 ? "" : "s"}</div>
+                <input class="input" value="${esc(displayName)}" data-sub-name="${esc(s.name)}" aria-label="Display name for ${esc(s.name)}" />
+                <div class="submap-orig">${esc(s.name)} · ${s.count} event${s.count === 1 ? "" : "s"}</div>
               </div>
               <select class="select" data-sub-cat="${esc(s.name)}" aria-label="Category for ${esc(s.name)}">
-                ${cats.map((c) => `<option value="${esc(c)}" ${c === cat ? "selected" : ""}>${esc(c)}</option>`).join("")}
+                ${buildCategoryOptionsHtml(cat)}
               </select>
               <input type="color" class="color-input" value="${esc(col)}" data-sub-color="${esc(s.name)}" title="Color for ${esc(s.name)}" />
             </div>
@@ -1431,11 +1698,11 @@
       `Labels · ${feed.name}`,
       `<div>
         <div class="cal-guide">
-          Map each Google Calendar label to a <strong>Life OS category</strong> (for top filter pills), customize its color, or hide labels you don't want on this dashboard. Changes save automatically and survive future syncs.
+          Rename any Google Calendar label, map it to a <strong>Life OS category</strong>, customize its color, or hide it. Changes save automatically and survive future syncs.
         </div>
         <div class="submap-list">${rowsHtml}</div>
         <div class="modal-actions" style="justify-content:space-between;">
-          <button type="button" class="btn btn-sm" data-sub-action="reset-colors">Reset to Google Colors</button>
+          <button type="button" class="btn btn-sm" data-sub-action="reset-colors">Reset Names &amp; Colors</button>
           <div style="display:flex;gap:8px;">
             <button type="button" class="btn btn-sm" data-sub-action="back">← Back</button>
             <button type="button" class="btn btn-sm btn-primary" data-sub-action="done">Done</button>
@@ -1458,6 +1725,13 @@
         render();
       });
     });
+    modalBody.querySelectorAll("[data-sub-name]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        ensure(inp.dataset.subName).displayName = inp.value.trim();
+        saveState();
+        render();
+      });
+    });
     modalBody.querySelectorAll("[data-sub-cat]").forEach((sel) => {
       sel.addEventListener("change", () => {
         ensure(sel.dataset.subCat).category = sel.value;
@@ -1476,11 +1750,14 @@
       btn.addEventListener("click", () => {
         const act = btn.dataset.subAction;
         if (act === "reset-colors") {
-          Object.keys(feed.subMappings).forEach((k) => { delete feed.subMappings[k].color; });
+          Object.keys(feed.subMappings).forEach((k) => {
+            delete feed.subMappings[k].color;
+            delete feed.subMappings[k].displayName;
+          });
           saveState();
           render();
           openMapLabelsModal(feedId);
-          showToast("Restored Google colors");
+          showToast("Restored Google names & colors");
         } else if (act === "back") {
           openManageCalendarsModal();
         } else {
@@ -1507,7 +1784,6 @@
   function openEventDetailModal(ev) {
     if (!ev) return;
     const isExt = !!ev.external;
-    const cats = ["Uni HQ", "Gympulse", "Fitness", "Work/Life"];
     openModal(
       ev.title,
       `<div>
@@ -1517,7 +1793,7 @@
           <span class="event-detail-key">Category</span>
           <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;">
             <select class="select" id="evDetailCategory" style="width:auto;padding:5px 10px;font-size:12.5px;">
-              ${cats.map((c) => `<option value="${esc(c)}" ${c === ev.category ? "selected" : ""}>${esc(c)}</option>`).join("")}
+              ${buildCategoryOptionsHtml(ev.category)}
             </select>
             ${isExt ? `<input type="color" class="color-input" id="evDetailColor" value="${esc(ev.color || "#2f5170")}" title="Override event color" />` : ""}
             ${isExt && ev.hasOverride ? `<button type="button" class="btn btn-sm" data-ev-action="reset-override">Reset</button>` : ""}
@@ -1917,17 +2193,19 @@
           const sm = subMaps[s.name] || {};
           const off = f.enabled === false || sm.enabled === false;
           const col = sm.color || s.originalColor || f.color || "#2f5170";
+          const displayName = sm.displayName || s.name;
           sourceChips.push(`
-            <button type="button" class="feed-chip ${off ? "off" : ""}" data-action="toggle-sub-chip" data-feed-id="${esc(f.id)}" data-sub="${esc(s.name)}" title="Toggle ${esc(s.name)}">
-              <span class="feed-chip-dot" style="background:${esc(col)};"></span>
-              ${esc(s.name)} (${s.count})
+            <button type="button" class="feed-chip ${off ? "off" : ""}" data-action="toggle-sub-chip" data-feed-id="${esc(f.id)}" data-sub="${esc(s.name)}" title="Toggle ${esc(displayName)}">
+              <span class="feed-chip-dot" style="background:${esc(col)};${luminance(col) > 0.72 ? "border:1px solid rgba(24,20,18,0.22);" : ""}"></span>
+              ${esc(displayName)} (${s.count})
             </button>
           `);
         });
       } else {
+        const col = f.color || "#2f5170";
         sourceChips.push(`
           <button type="button" class="feed-chip ${f.enabled === false ? "off" : ""}" data-action="toggle-feed-chip" data-id="${esc(f.id)}" title="Toggle ${esc(f.name)}">
-            <span class="feed-chip-dot" style="background:${esc(f.color || "#2f5170")};"></span>
+            <span class="feed-chip-dot" style="background:${esc(col)};${luminance(col) > 0.72 ? "border:1px solid rgba(24,20,18,0.22);" : ""}"></span>
             ${esc(f.name)} (${(f.events || []).length})
           </button>
         `);
@@ -1939,6 +2217,7 @@
           <span style="font-family:var(--font-mono);font-size:10px;text-transform:uppercase;letter-spacing:0.1em;color:var(--ink-muted);">Sources:</span>
           <span class="feed-chip"><span class="feed-chip-dot" style="background:var(--accent);"></span>Life OS</span>
           ${sourceChips.join("")}
+          <button type="button" class="mini-edit-pill" data-action="edit-sources" title="Rename, recolor, or categorize sources">✎ Edit</button>
         </div>`
       : "";
 
@@ -1958,11 +2237,12 @@
         <div class="cal-day ${isToday ? "is-today" : ""}" data-action="add-event-date" data-date="${iso}" title="Click empty space to add event">
           <div class="cal-day-num"><span>${d}</span></div>
           ${dayEvents.slice(0, maxVisible).map((ev) => {
-            const chipStyle = ev.external ? `background:${esc(ev.color || "#2f5170")};color:#ffffff;` : "";
+            const chipBg = ev.color || getCategoryColor(ev.category);
+            const chipStyle = chipInlineStyle(chipBg);
             const label = ev.external && ev.timeLabel && ev.timeLabel !== "All day"
               ? `${ev.timeLabel.replace(":00 ", " ")} ${ev.title}`
               : ev.title;
-            return `<button type="button" class="cal-event-chip ${ev.external ? "is-external" : tagClass(ev.category)}" style="${chipStyle}" data-action="open-event" data-id="${esc(ev.id)}" data-external="${ev.external ? "1" : "0"}">${esc(label)}</button>`;
+            return `<button type="button" class="cal-event-chip ${ev.external ? "is-external" : ""}" style="${chipStyle}" data-action="open-event" data-id="${esc(ev.id)}" data-external="${ev.external ? "1" : "0"}">${esc(label)}</button>`;
           }).join("")}
           ${dayEvents.length > maxVisible ? `<div style="font-size:10px;color:var(--ink-muted);">+${dayEvents.length - maxVisible} more</div>` : ""}
         </div>
@@ -1985,7 +2265,8 @@
     const upcomingHtml = upcoming.map((ev) => {
       const dt = parseISO(ev.date);
       const diff = daysUntil(ev.date);
-      const pillStyle = ev.external ? `background:${esc(ev.color || "#2f5170")};color:#ffffff;` : "";
+      const pillBg = ev.color || getCategoryColor(ev.category);
+      const pillStyle = chipInlineStyle(pillBg);
       return `
         <div class="upcoming-item" style="cursor:pointer;" data-action="open-event" data-id="${esc(ev.id)}" data-external="${ev.external ? "1" : "0"}">
           <div class="upcoming-date-box">
@@ -1995,7 +2276,7 @@
           <div style="flex:1;min-width:0;">
             <div style="font-weight:500;font-size:13.5px;">${esc(ev.title)}</div>
             <div style="display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap;">
-              <span class="pill ${ev.external ? "" : tagClass(ev.category)}" style="font-size:10px;padding:2px 8px;${pillStyle}">${esc(ev.external ? ev.feedName : ev.category)}</span>
+              <span class="pill" style="font-size:10px;padding:2px 8px;${pillStyle}">${esc(ev.external ? ev.feedName : getCategoryLabel(ev.category))}</span>
               <span style="font-family:var(--font-mono);font-size:10.5px;color:var(--ink-muted);">${ev.timeLabel ? `${esc(ev.timeLabel)} · ` : ""}${diff === 0 ? "Today" : `in ${diff}d`}</span>
             </div>
           </div>
@@ -2004,7 +2285,7 @@
       `;
     }).join("") || `<p style="color:var(--ink-muted);margin:0;">No events scheduled in the next 14 days.</p>`;
 
-    const filters = ["All", "Uni HQ", "Gympulse", "Fitness", "Work/Life"];
+    const catTabs = getCalendarCategories();
 
     return `
       <div class="page-header">
@@ -2031,7 +2312,15 @@
               <button class="btn btn-sm" data-action="cal-today">Today</button>
             </div>
             <div class="filter-pills">
-              ${filters.map((f) => `<button class="filter-pill ${filter === f ? "active" : ""}" data-action="cal-filter" data-filter="${f}">${f}</button>`).join("")}
+              <button class="filter-pill ${filter === "All" ? "active" : ""}" data-action="cal-filter" data-filter="All">All</button>
+              ${catTabs.map((c) => {
+                const isAct = filter === c.id;
+                const dotBorder = luminance(c.color || "#2f5170") > 0.72 ? "border:1px solid rgba(24,20,18,0.22);" : "";
+                return `<button class="filter-pill ${isAct ? "active" : ""}" data-action="cal-filter" data-filter="${esc(c.id)}" style="${isAct ? `background:${esc(c.color)};border-color:${esc(c.color)};color:${contrastInk(c.color)};` : ""}">
+                  ${isAct ? "" : `<span class="filter-pill-dot" style="background:${esc(c.color)};${dotBorder}"></span>`}${esc(c.name)}
+                </button>`;
+              }).join("")}
+              <button type="button" class="mini-edit-pill" data-action="edit-categories" title="Customize category tabs">✎ Edit</button>
             </div>
           </div>
 
@@ -2710,6 +2999,12 @@
         saveState();
         render();
         break;
+      case "edit-sources":
+        openAllSourcesEditorModal();
+        break;
+      case "edit-categories":
+        openCustomizeCategoriesModal();
+        break;
       case "manage-calendars":
         openManageCalendarsModal();
         break;
@@ -2753,7 +3048,7 @@
             <div class="form-field"><label class="form-label">Event Title</label><input class="input" name="title" placeholder="e.g., Upper A Session" required /></div>
             <div class="form-field"><label class="form-label">Date</label><input class="input" type="date" name="date" value="${target.dataset.date || TODAY_ISO}" required /></div>
             <div class="form-field"><label class="form-label">Category</label>
-              <select class="select" name="category"><option>Uni HQ</option><option>Gympulse</option><option>Fitness</option><option>Work/Life</option></select>
+              <select class="select" name="category">${buildCategoryOptionsHtml(getCalendarCategories()[0].id)}</select>
             </div>
             <div class="modal-actions"><button class="btn btn-primary" type="submit">Add Event</button></div>
           </form>`,

@@ -248,6 +248,12 @@ window.createDefaultState = function () {
     calMonth: 11, // 0-indexed => December 2026
     calFilter: "All",
     calAutoSync: true,
+    calendarCategories: [
+      { id: "Uni HQ", name: "Uni HQ", color: "#6d192f" },
+      { id: "Gympulse", name: "Gympulse", color: "#2f5170" },
+      { id: "Fitness", name: "Fitness", color: "#3f6212" },
+      { id: "Work/Life", name: "Work/Life", color: "#b4532a" }
+    ],
     externalCalendars: [],
     eventOverrides: {},
     events: [

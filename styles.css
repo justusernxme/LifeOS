@@ -1403,6 +1403,78 @@ body.sidebar-collapsed .cal-split {
   width: 30px;
   height: 26px;
 }
+.submap-row-rename {
+  display: grid;
+  grid-template-columns: auto minmax(110px, 1.3fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.submap-row-rename .input {
+  padding: 6px 9px;
+  font-size: 12.5px;
+}
+.submap-row-rename .select {
+  width: auto;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+.submap-row-rename .color-input {
+  width: 30px;
+  height: 26px;
+}
+.submap-orig {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cat-edit-row {
+  display: grid;
+  grid-template-columns: 34px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.cat-edit-row .input {
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.cat-edit-row .color-input {
+  width: 34px;
+  height: 28px;
+}
+.filter-pill-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+.mini-edit-pill {
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--ink-muted);
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: all 140ms ease;
+}
+.mini-edit-pill:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+  border-style: solid;
+}
 .upcoming-item {
   display: flex;
   gap: 12px;
