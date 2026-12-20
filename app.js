@@ -75,6 +75,7 @@
   let cloudCfg = loadCloudCfg();
   let cloudPushTimer = null;
   let cloudSyncInFlight = false;
+  let cloudPushPending = false;
   let lastCloudPullAttempt = 0;
 
   function loadCloudCfg() {
@@ -133,16 +134,21 @@
 
   function scheduleCloudPush() {
     clearTimeout(cloudPushTimer);
+    cloudPushPending = true;
     updateSyncIndicator("syncing", "Pending sync…");
     cloudPushTimer = setTimeout(() => {
       pushToCloud({ silent: true });
-    }, 1800);
+    }, 1500);
   }
 
   async function pushToCloud(opts = {}) {
     if (!cloudCfg.url) return false;
-    if (cloudSyncInFlight && opts.silent) return false;
+    if (cloudSyncInFlight && opts.silent) {
+      cloudPushPending = true;
+      return false;
+    }
     cloudSyncInFlight = true;
+    cloudPushPending = false;
     updateSyncIndicator("syncing", "Saving to Drive…");
     try {
       const ts = Number(state._updatedAt || Date.now());
@@ -179,12 +185,16 @@
       return false;
     } finally {
       cloudSyncInFlight = false;
+      if (cloudPushPending && cloudCfg.enabled && cloudCfg.url) {
+        scheduleCloudPush();
+      }
     }
   }
 
   async function fetchCloudSnapshot(url, token) {
     const u = new URL(String(url || "").trim());
     u.searchParams.set("action", "load");
+    u.searchParams.set("_t", String(Date.now()));
     if (token) u.searchParams.set("token", token);
     const res = await fetch(u.toString(), { redirect: "follow", cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -223,11 +233,17 @@
       }
 
       if (opts.force || remoteTs > localTs) {
+        const keepTab = state.activeTab || "overview";
+        const keepCollapsed = !!state.sidebarCollapsed;
         state = Object.assign(window.createDefaultState(), data.state);
         state._updatedAt = remoteTs || Date.now();
+        if (!opts.force) {
+          state.activeTab = keepTab;
+          state.sidebarCollapsed = keepCollapsed;
+        }
         saveState({ skipCloud: true });
         applySidebarState();
-        setTab(state.activeTab || "overview");
+        setTab(state.activeTab || "overview", { skipSave: true });
         cloudCfg.lastSynced = Date.now();
         cloudCfg.lastError = "";
         saveCloudCfg();
@@ -764,10 +780,12 @@
   });
 
   /* -------------------- Navigation -------------------- */
-  function setTab(tab) {
+  function setTab(tab, opts = {}) {
     if (!TAB_THEMES[tab]) tab = "overview";
     state.activeTab = tab;
-    saveState();
+    if (!opts.skipSave) {
+      saveState({ skipCloud: true });
+    }
     applyTheme(tab);
 
     document.querySelectorAll(".nav-pill").forEach((btn) => {
@@ -797,7 +815,7 @@
 
   function toggleSidebar(force) {
     state.sidebarCollapsed = typeof force === "boolean" ? force : !state.sidebarCollapsed;
-    saveState();
+    saveState({ skipCloud: true });
     applySidebarState();
     if (state.activeTab === "calendar") render();
   }
@@ -3608,14 +3626,19 @@
 
   // Boot
   applySidebarState();
-  setTab(state.activeTab || "overview");
+  setTab(state.activeTab || "overview", { skipSave: true });
   updateSyncIndicator(cloudCfg.enabled && cloudCfg.url ? (cloudCfg.lastError ? "error" : "synced") : "off");
 
-  // Auto-sync Cloud (PC <-> Phone via Google Drive) & live calendars on open
-  setTimeout(() => {
-    if (cloudCfg.enabled && cloudCfg.url) {
+  function tryBackgroundPull() {
+    if (!cloudCfg.enabled || !cloudCfg.url || cloudPushPending || cloudSyncInFlight) return;
+    if (document.visibilityState === "visible") {
       pullFromCloud({ silent: true, autoPushIfNewer: true });
     }
+  }
+
+  // Immediate pull on open + live calendars check
+  setTimeout(() => {
+    tryBackgroundPull();
     if (state.calAutoSync !== false) {
       const fiveMin = 5 * 60 * 1000;
       const now = Date.now();
@@ -3629,14 +3652,21 @@
         syncAllCalendarFeeds(true);
       }
     }
-  }, 550);
+  }, 450);
 
-  // Pull fresh cloud changes when returning to tab on phone/PC (throttled 30s)
+  // Pull fresh cloud changes on focus / tab return / pageshow + every 20s while open
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && cloudCfg.enabled && cloudCfg.url) {
-      if (Date.now() - lastCloudPullAttempt > 30000) {
-        pullFromCloud({ silent: true, autoPushIfNewer: true });
-      }
+    if (document.visibilityState === "visible" && Date.now() - lastCloudPullAttempt > 3000) {
+      tryBackgroundPull();
     }
   });
+  window.addEventListener("focus", () => {
+    if (Date.now() - lastCloudPullAttempt > 5000) tryBackgroundPull();
+  });
+  window.addEventListener("pageshow", () => {
+    if (Date.now() - lastCloudPullAttempt > 3000) tryBackgroundPull();
+  });
+  setInterval(() => {
+    tryBackgroundPull();
+  }, 20000);
 })();
