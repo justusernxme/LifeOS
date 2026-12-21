@@ -81,10 +81,10 @@
   function loadCloudCfg() {
     try {
       const raw = localStorage.getItem(CLOUD_CFG_KEY);
-      if (!raw) return { url: "", token: "", enabled: false, lastSynced: 0, lastError: "" };
-      return Object.assign({ url: "", token: "", enabled: false, lastSynced: 0, lastError: "" }, JSON.parse(raw));
+      if (!raw) return { url: "", token: "", enabled: false, lastSynced: 0, lastRemoteTs: 0, dirty: false, lastError: "" };
+      return Object.assign({ url: "", token: "", enabled: false, lastSynced: 0, lastRemoteTs: 0, dirty: false, lastError: "" }, JSON.parse(raw));
     } catch {
-      return { url: "", token: "", enabled: false, lastSynced: 0, lastError: "" };
+      return { url: "", token: "", enabled: false, lastSynced: 0, lastRemoteTs: 0, dirty: false, lastError: "" };
     }
   }
 
@@ -121,6 +121,10 @@
   function saveState(opts = {}) {
     if (!opts.skipCloud) {
       state._updatedAt = Date.now();
+      if (cloudCfg.enabled && cloudCfg.url) {
+        cloudCfg.dirty = true;
+        saveCloudCfg();
+      }
     }
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -138,7 +142,7 @@
     updateSyncIndicator("syncing", "Pending sync…");
     cloudPushTimer = setTimeout(() => {
       pushToCloud({ silent: true });
-    }, 1500);
+    }, 1200);
   }
 
   async function pushToCloud(opts = {}) {
@@ -151,7 +155,7 @@
     cloudPushPending = false;
     updateSyncIndicator("syncing", "Saving to Drive…");
     try {
-      const ts = Number(state._updatedAt || Date.now());
+      const ts = Math.max(Date.now(), Number(state._updatedAt || 0));
       state._updatedAt = ts;
       const res = await fetch(cloudCfg.url, {
         method: "POST",
@@ -172,8 +176,11 @@
       }
       if (!data.ok) throw new Error(data.error || "Cloud save failed.");
       cloudCfg.lastSynced = Date.now();
+      cloudCfg.lastRemoteTs = Number(data.updatedAt || ts);
+      cloudCfg.dirty = false;
       cloudCfg.lastError = "";
       saveCloudCfg();
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch { /* ignore */ }
       updateSyncIndicator("synced");
       if (!opts.silent) showToast("Saved to Google Drive");
       return true;
@@ -217,6 +224,9 @@
       const data = await fetchCloudSnapshot(cloudCfg.url, cloudCfg.token);
       const remoteTs = Number(data.updatedAt || 0);
       const localTs = Number(state._updatedAt || 0);
+      const knownRemoteTs = Number(cloudCfg.lastRemoteTs || 0);
+      const isRemoteChanged = remoteTs > 0 && remoteTs !== knownRemoteTs;
+      const shouldPull = opts.force || (!cloudCfg.dirty && (isRemoteChanged || remoteTs > localTs));
 
       if (data.empty || !data.state) {
         cloudCfg.lastSynced = Date.now();
@@ -232,7 +242,7 @@
         return { ok: true, empty: true };
       }
 
-      if (opts.force || remoteTs > localTs) {
+      if (shouldPull) {
         const keepTab = state.activeTab || "overview";
         const keepCollapsed = !!state.sidebarCollapsed;
         state = Object.assign(window.createDefaultState(), data.state);
@@ -241,21 +251,24 @@
           state.activeTab = keepTab;
           state.sidebarCollapsed = keepCollapsed;
         }
+        cloudCfg.lastSynced = Date.now();
+        cloudCfg.lastRemoteTs = remoteTs;
+        cloudCfg.dirty = false;
+        cloudCfg.lastError = "";
+        saveCloudCfg();
         saveState({ skipCloud: true });
         applySidebarState();
         setTab(state.activeTab || "overview", { skipSave: true });
-        cloudCfg.lastSynced = Date.now();
-        cloudCfg.lastError = "";
-        saveCloudCfg();
         updateSyncIndicator("synced");
-        if (!opts.silent || remoteTs > localTs) showToast("Synced latest data from cloud");
+        if (!opts.silent || isRemoteChanged || remoteTs > localTs) showToast("Synced latest data from cloud");
         return { ok: true, updated: true };
       }
 
       cloudCfg.lastSynced = Date.now();
       cloudCfg.lastError = "";
+      if (!cloudCfg.dirty && remoteTs) cloudCfg.lastRemoteTs = remoteTs;
       saveCloudCfg();
-      if (opts.autoPushIfNewer && localTs > remoteTs) {
+      if (opts.autoPushIfNewer && (cloudCfg.dirty || localTs > remoteTs)) {
         cloudSyncInFlight = false;
         await pushToCloud({ silent: true });
         return { ok: true, pushed: true };
@@ -285,7 +298,7 @@
             <div class="cal-source-meta">${
               cloudCfg.lastError
                 ? `<span style="color:var(--danger);">${esc(cloudCfg.lastError)}</span>`
-                : `Last synced: ${cloudCfg.lastSynced ? new Date(cloudCfg.lastSynced).toLocaleString() : "Ready"}`
+                : `Last synced: ${cloudCfg.lastSynced ? new Date(cloudCfg.lastSynced).toLocaleString() : "Ready"} · Auto-sync v2 (${cloudCfg.dirty ? "unsynced local edits" : "up to date"})`
             }</div>
           </div>
         </div>
@@ -1718,7 +1731,7 @@
     });
   }
 
-  async function syncCalendarFeed(feedId) {
+  async function syncCalendarFeed(feedId, opts = {}) {
     const feed = (state.externalCalendars || []).find((f) => f.id === feedId);
     if (!feed || !feed.url) return false;
     try {
@@ -1730,11 +1743,11 @@
       }
       feed.lastSynced = new Date().toISOString();
       feed.lastError = "";
-      saveState();
+      saveState({ skipCloud: !!opts.silent });
       return true;
     } catch (err) {
       feed.lastError = err.message || "Could not fetch feed (likely blocked by CORS).";
-      saveState();
+      saveState({ skipCloud: !!opts.silent });
       throw err;
     }
   }
@@ -1750,7 +1763,7 @@
     let failed = 0;
     for (const f of urlFeeds) {
       try {
-        await syncCalendarFeed(f.id);
+        await syncCalendarFeed(f.id, { silent });
         ok++;
       } catch {
         failed++;
@@ -3338,26 +3351,26 @@
       case "cal-prev":
         state.calMonth -= 1;
         if (state.calMonth < 0) { state.calMonth = 11; state.calYear -= 1; }
-        saveState();
+        saveState({ skipCloud: true });
         render();
         break;
       case "cal-next":
         state.calMonth += 1;
         if (state.calMonth > 11) { state.calMonth = 0; state.calYear += 1; }
-        saveState();
+        saveState({ skipCloud: true });
         render();
         break;
       case "cal-today": {
         const td = parseISO(TODAY_ISO);
         state.calYear = td.getFullYear();
         state.calMonth = td.getMonth();
-        saveState();
+        saveState({ skipCloud: true });
         render();
         break;
       }
       case "cal-filter":
         state.calFilter = target.dataset.filter;
-        saveState();
+        saveState({ skipCloud: true });
         render();
         break;
       case "edit-sources":
@@ -3630,15 +3643,16 @@
   updateSyncIndicator(cloudCfg.enabled && cloudCfg.url ? (cloudCfg.lastError ? "error" : "synced") : "off");
 
   function tryBackgroundPull() {
-    if (!cloudCfg.enabled || !cloudCfg.url || cloudPushPending || cloudSyncInFlight) return;
+    if (!cloudCfg.enabled || !cloudCfg.url || cloudPushPending || cloudSyncInFlight) return Promise.resolve({ ok: false });
     if (document.visibilityState === "visible") {
-      pullFromCloud({ silent: true, autoPushIfNewer: true });
+      return pullFromCloud({ silent: true, autoPushIfNewer: true });
     }
+    return Promise.resolve({ ok: false });
   }
 
-  // Immediate pull on open + live calendars check
-  setTimeout(() => {
-    tryBackgroundPull();
+  // Pull cloud FIRST, then check stale live calendars (prevents race overwriting PC!)
+  setTimeout(async () => {
+    await tryBackgroundPull();
     if (state.calAutoSync !== false) {
       const fiveMin = 5 * 60 * 1000;
       const now = Date.now();
@@ -3652,21 +3666,21 @@
         syncAllCalendarFeeds(true);
       }
     }
-  }, 450);
+  }, 350);
 
-  // Pull fresh cloud changes on focus / tab return / pageshow + every 20s while open
+  // Pull fresh cloud changes on focus / tab return / pageshow + every 15s while open
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && Date.now() - lastCloudPullAttempt > 3000) {
+    if (document.visibilityState === "visible" && Date.now() - lastCloudPullAttempt > 2000) {
       tryBackgroundPull();
     }
   });
   window.addEventListener("focus", () => {
-    if (Date.now() - lastCloudPullAttempt > 5000) tryBackgroundPull();
+    if (Date.now() - lastCloudPullAttempt > 4000) tryBackgroundPull();
   });
   window.addEventListener("pageshow", () => {
-    if (Date.now() - lastCloudPullAttempt > 3000) tryBackgroundPull();
+    if (Date.now() - lastCloudPullAttempt > 2000) tryBackgroundPull();
   });
   setInterval(() => {
     tryBackgroundPull();
-  }, 20000);
+  }, 15000);
 })();
